@@ -1,0 +1,8 @@
+schema_version: "1"
+task: integration
+dataset: data/example.h5ad
+model: pca
+seeds: [0, 1, 2]
+split:
+  group_key: study_id
+  n_splits: 5

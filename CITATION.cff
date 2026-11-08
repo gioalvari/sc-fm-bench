@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use sc-fm-bench, please cite this software."
+title: "sc-fm-bench"
+version: 0.1.0
+date-released: 2026-11-07
+authors:
+  - family-names: Alvari
+    given-names: Giordano
+license: MIT

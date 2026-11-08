@@ -1,0 +1,8 @@
+schema_version: "1"
+task: perturbation
+dataset: data/norman.h5ad
+model: control_mean
+seeds: [0, 1, 2]
+split:
+  group_key: perturbation
+  n_splits: 5

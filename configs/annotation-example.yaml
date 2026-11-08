@@ -1,0 +1,8 @@
+schema_version: "1"
+task: annotation
+dataset: data/example.h5ad
+model: hvg_logreg
+seeds: [0, 1, 2]
+split:
+  group_key: donor_id
+  n_splits: 5
