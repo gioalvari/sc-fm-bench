@@ -20,8 +20,10 @@ These questions are a draft and may change before the protocol is frozen.
 2. **Accuracy versus compute.** How does accuracy relate to GPU-hours,
    parameter count and fine-tuning budget, compared with no-change, mean,
    additive and linear baselines?
-3. **DEG calibration.** Does the number of differentially expressed genes
-   implied by a prediction match the number measured in held-out cells?
+3. **DEG calibration.** Do predictions recover the genes that are
+   differentially expressed in held-out cells (DE recovery at matched size,
+   every model), and does the number of DE genes implied by generated cells
+   match the number measured in held-out cells (cell-level models only)?
 
 The pre-registered protocol is in [PROTOCOL.md](PROTOCOL.md).
 
@@ -30,7 +32,8 @@ The pre-registered protocol is in [PROTOCOL.md](PROTOCOL.md).
 - Implemented: dataset download and verification (scPerturb, Zenodo
   13350497), harmonisation, GEARS simulation split (re-implemented, checked
   against a verbatim port of the GEARS sampling logic), training-only HVG
-  selection, four baselines, delta / Systema / cell-eval metrics, compute
+  selection, four baselines, delta / Systema / DE-recovery / cell-eval
+  metrics, compute
   accounting, external prediction scoring, reporting with bootstrap
   intervals across seeds.
 - Run so far: baselines on Norman 2019 (CPU, laptop).
@@ -62,7 +65,11 @@ prints mean and 95% bootstrap interval across seeds per predictor and GEARS
 subgroup, plus `all_common` (all subgroups, restricted to the perturbations
 every predictor has a defined value for), using the newest run per
 predictor and seed; add `--metric mse --metric centroid_accuracy` for other
-metrics.
+metrics and `--show-defined` to always print `(defined/total)`. A second
+table lists cell-eval metrics; those computed from predicted-cell DE are shown
+as `n/c` for mean-only predictors (see Limitations). The real-cell DE table is
+computed once per split and cached as `cell_eval_real_de.csv` next to the
+prepared data; set `run_de_recovery: false` to skip DE recovery.
 `configs/synthetic-smoke.yaml` runs in seconds on an in-memory synthetic
 dataset.
 
@@ -102,9 +109,18 @@ The full contract is in
   compare predictors on those rows with care.
 - DE counts from cell-eval for mean-only baselines are computed on
   synthesised cells (control cells shifted by the predicted delta, 100 per
-  perturbation). They depend on that noise model and cell number, so Q3
-  comparisons between mean-only baselines and models that generate cells
-  need care.
+  perturbation). They depend on that noise model and cell number, not on the
+  model, so results carry `cell_level_model: false` and `report` shows
+  cell-eval metrics derived from predicted-cell DE as `n/c`. DE recovery at
+  matched size (`de_overlap_at_k`, `de_average_precision`) is the DE metric
+  compared across all models.
+- `linear` scores below `train_mean` on Norman unseen singles. An audit
+  against the authors' R code found no bug: the uncentred gene PCA (as in R)
+  extrapolates a few highly expressed unseen targets (CKS1B, SET, NCL) with
+  the wrong sign. The paper reports linear within about 0.03 of the mean
+  baseline on its single-perturbation datasets (not Norman). We keep its
+  `ridge_penalty = 0.1`; `ridge_penalty = 100` closes the gap. Our baselines
+  fit on train + val, the paper's on train only. See PROTOCOL.md.
 - Gene selection uses a simple dispersion criterion, not scanpy's
   implementation; HVG sets will differ slightly from published pipelines.
 - Peak memory is the process-wide high-water mark (including data

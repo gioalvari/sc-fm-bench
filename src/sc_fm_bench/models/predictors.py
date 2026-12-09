@@ -187,9 +187,16 @@ def _validate_fit_inputs(
 
 
 class PerturbationPredictor(ABC):
-    """Abstract predictor of mean post-perturbation expression profiles."""
+    """Abstract predictor of mean post-perturbation expression profiles.
+
+    ``cell_level`` is ``False`` for predictors that only output means; their
+    cells for cell-eval are synthesised (:func:`sc_fm_bench.models.synthesize_cells`),
+    so cell-eval metrics derived from the predicted cells' DE are not
+    comparable with models that generate cells.
+    """
 
     name: ClassVar[str]
+    cell_level: ClassVar[bool] = False
 
     def __init__(self) -> None:
         """Initialise an unfitted predictor."""

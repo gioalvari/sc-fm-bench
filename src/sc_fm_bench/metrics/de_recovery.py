@@ -4,8 +4,9 @@ cell-eval's DE metrics run a Wilcoxon test on *cells*. For mean-only
 predictors the cells come from :func:`sc_fm_bench.models.synthesize_cells`
 (control noise plus the predicted shift), so the number of genes called DE is
 set by the synthesis (noise level, ``n_cells``, clipping), not by the model:
-on Norman, real cells give about 580 DE genes per perturbation, while additive,
-linear and train_mean synthetic cells give 977, 3050 and 3740, and no_change 0.
+on Norman (GEARS-compatible splits 1-3), real cells give 557-579 DE genes per
+perturbation, while additive, linear and train_mean synthetic cells give about
+900-1,100, 2,650-3,100 and 3,700-3,800, and no_change 0.
 
 The helpers here score DE recovery without synthetic cells. The real DE set of
 each perturbation (FDR-controlled, from the real cells only) fixes ``k``; the
@@ -96,7 +97,10 @@ def de_recovery_at_matched_size(
         ``overlap_at_k`` (fraction of the top-``k`` genes by
         ``|pred - control|`` that are real DE genes; equals recall at ``k``)
         and ``average_precision`` of that ranking. Both scores are NaN when
-        ``k == 0`` or the perturbation is absent from ``real_de``; ties are
+        ``k == 0``, the perturbation is absent from ``real_de``, or the
+        predicted shift is the same for every gene (e.g. ``no_change``): such
+        a prediction ranks nothing, and scoring the gene order instead would
+        reward whatever order the genes happen to be stored in. Other ties are
         broken by gene order.
     """
     aligned, _, control = align_profiles(pred, pred, control_mean)
@@ -111,7 +115,7 @@ def de_recovery_at_matched_size(
             "overlap_at_k": np.nan,
             "average_precision": np.nan,
         }
-        if k:
+        if k and np.ptp(shift[i]) > 0:
             top = np.argsort(-shift[i], kind="stable")[:k]
             row["overlap_at_k"] = float(relevant[top].mean())
             row["average_precision"] = _average_precision(shift[i], relevant)

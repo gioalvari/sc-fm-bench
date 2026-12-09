@@ -48,3 +48,14 @@ def test_de_recovery_without_real_de_is_nan() -> None:
     frame = de_recovery_at_matched_size(pred, pd.Series(1.0, index=genes), {"A": []})
     assert frame["n_real_de"].tolist() == [0.0, 0.0]
     assert frame[["overlap_at_k", "average_precision"]].isna().all(axis=None)
+
+
+def test_de_recovery_constant_prediction_is_nan() -> None:
+    """A prediction with the same shift for every gene ranks nothing."""
+    genes = ["g0", "g1", "g2"]
+    control = pd.Series(1.0, index=genes)
+    pred = pd.DataFrame([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]], index=["A", "B"])
+    pred.columns = genes
+    frame = de_recovery_at_matched_size(pred, control, {"A": ["g0"], "B": ["g1"]})
+    assert frame["n_real_de"].tolist() == [1.0, 1.0]
+    assert frame[["overlap_at_k", "average_precision"]].isna().all(axis=None)

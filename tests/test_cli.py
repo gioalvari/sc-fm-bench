@@ -63,6 +63,12 @@ def test_prepare_run_report(tmp_path: Path) -> None:
     assert "| synthetic | linear | combo_seen2 |" in report.output
     assert "| synthetic | linear | all_common |" in report.output
     assert "mse" in report.output
+    full = runner.invoke(
+        app, ["report", str(tmp_path / "results"), "--show-defined", "--no-cell-eval"]
+    )
+    assert full.exit_code == 0
+    assert "de_overlap_at_k" in full.output and "de_average_precision" in full.output
+    assert "cell-eval (subgroup all)" not in full.output
 
 
 def test_evaluate_command(tmp_path: Path) -> None:

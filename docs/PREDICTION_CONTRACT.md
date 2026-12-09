@@ -64,6 +64,7 @@ train + val). `test` cells must not be read before predictions are final.
   "fit_seconds": 10800,
   "predict_seconds": 120,
   "peak_memory_mb": 30000,
+  "cell_level_model": true,
   "notes": ["anything reviewers should know"]
 }
 ```
@@ -72,6 +73,9 @@ All fields are optional except that unknown fields are rejected. `seed`
 (default 0) selects the split seed when `split.vary_with_seed` is true.
 `gpu_hours` should include fine-tuning and inference, excluding
 pre-training. Values are reported as given; they are not verified.
+`cell_level_model` (default `true`) states that the model generated the
+predicted cells; set it to `false` when cells were synthesised from a mean
+prediction (e.g. with `synthesize_cells`). It is copied to the result.
 
 ## 4. Scoring
 
@@ -82,7 +86,19 @@ scfmbench evaluate --config configs/norman2019-baselines.yaml \
 ```
 
 Predictions are averaged per perturbation and scored with exactly the same
-code as the in-package baselines. Results go to
+code as the in-package baselines.
+
+**DE metrics.** The primary DE metric for every model is DE recovery at
+matched size: the real DE genes of each test perturbation (FDR < 0.05, pdex
+Wilcoxon of real cells versus real control cells, as in cell-eval; cached per
+split) fix `k`, the pseudobulk of the predicted cells is ranked by
+|predicted mean - control mean|, and `de_overlap_at_k` (fraction of the top
+`k` that are real DE genes) and `de_average_precision` are reported. The
+number of DE genes in the predicted cells never enters. cell-eval's DE-count
+calibration (`de_nsig_counts_pred` versus `de_nsig_counts_real`) and the other
+cell-eval metrics computed from predicted-cell DE are interpreted only for
+models that generate cells (`cell_level_model: true`); for mean-only
+predictors `report` shows them as `n/c`. Results go to
 `<output_dir>/<dataset>/<run id>/<name>/seed<seed>_split<split_seed>.json`
 (run id = UTC timestamp + config hash) plus a per-perturbation parquet file
 and, if enabled, cell-eval's `results.csv`/`agg_results.csv`

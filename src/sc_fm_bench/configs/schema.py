@@ -47,7 +47,9 @@ class BenchmarkConfig(BaseModel):
     tuned hyperparameters; ``"train"`` uses the GEARS train set only.
     ``keep_celleval_artifacts`` keeps cell-eval's large differential
     expression tables (``pred_de.csv``, ``real_de.csv``); by default only the
-    per-perturbation and aggregated tables are kept.
+    per-perturbation and aggregated tables are kept. ``run_de_recovery``
+    scores DE recovery at matched size (real DE at FDR < 0.05 from real cells
+    only, needs pdex from the ``eval`` extra) for every predictor.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -63,6 +65,7 @@ class BenchmarkConfig(BaseModel):
     n_top_de: int = Field(default=20, ge=1)
     n_cells_per_perturbation: int = Field(default=100, ge=1)
     run_cell_eval: bool = False
+    run_de_recovery: bool = True
     cell_eval_threads: int = Field(default=4, ge=1)
     keep_celleval_artifacts: bool = False
     output_dir: Path = Path("results")

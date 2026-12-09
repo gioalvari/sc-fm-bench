@@ -141,6 +141,17 @@ def _cache_is_valid(
     )
 
 
+def _write_meta(cache: Path, adata_real: AnnData, pert_col: str, suffix: str) -> None:
+    """Write the cache sidecar atomically."""
+    meta_path = _meta_path(cache)
+    meta_tmp = meta_path.with_name(f".{meta_path.name}{suffix}")
+    meta_tmp.write_text(
+        json.dumps(_cache_meta(adata_real, pert_col)) + "\n", encoding="utf-8"
+    )
+    os.replace(meta_tmp, meta_path)
+    logger.info("Stored real DE cache at %s", cache)
+
+
 def _store_cache(outdir: Path, cache: Path, adata_real: AnnData, pert_col: str) -> None:
     """Copy ``outdir/real_de.csv`` to ``cache`` atomically, with a sidecar."""
     source = outdir / _REAL_DE_FILE
@@ -152,13 +163,86 @@ def _store_cache(outdir: Path, cache: Path, adata_real: AnnData, pert_col: str) 
     table_tmp = cache.with_name(f".{cache.name}{suffix}")
     shutil.copyfile(source, table_tmp)
     os.replace(table_tmp, cache)
-    meta_path = _meta_path(cache)
-    meta_tmp = meta_path.with_name(f".{meta_path.name}{suffix}")
-    meta_tmp.write_text(
-        json.dumps(_cache_meta(adata_real, pert_col)) + "\n", encoding="utf-8"
+    _write_meta(cache, adata_real, pert_col, suffix)
+
+
+def real_de_table(
+    adata_real: AnnData,
+    cache: Path | None = None,
+    pert_col: str = "perturbation",
+    control_label: str = "control",
+    num_threads: int = 4,
+) -> pd.DataFrame:
+    """Return the real-cell DE table cell-eval would compute, using the cache.
+
+    A valid ``cache`` (same rules as ``real_de_cache`` in :func:`run_cell_eval`)
+    is read; otherwise the table is computed with ``pdex.pdex(adata_real,
+    mode="ref", reference=control_label, groupby=pert_col, threads=num_threads,
+    is_log1p=True, epsilon=0.0)``, the keyword arguments cell-eval 0.8.2 builds
+    in ``_build_pdex_kwargs`` (``cell_eval/_evaluator.py``) for log-normalised
+    input, and written to ``cache`` as CSV with its sidecar. The cached file is
+    therefore interchangeable with cell-eval's own ``real_de.csv``, and a later
+    :func:`run_cell_eval` with the same cache skips the real DE.
+
+    Parameters
+    ----------
+    adata_real : anndata.AnnData
+        Real control and perturbed cells, log-normalised, with
+        ``obs[pert_col]``.
+    cache : pathlib.Path, optional
+        CSV cache keyed by the real cells; ``None`` disables caching.
+    pert_col : str, default="perturbation"
+        ``obs`` column holding perturbation labels.
+    control_label : str, default="control"
+        Label of the control cells.
+    num_threads : int, default=4
+        pdex threads.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Long DE table with at least ``target``, ``feature`` and ``fdr``.
+
+    Raises
+    ------
+    ImportError
+        If pdex (installed with cell-eval) is missing.
+    ValueError
+        On a missing perturbation column or control cells, or input that does
+        not look log-normalised.
+    """
+    _validate(adata_real, "real", pert_col, control_label)
+    if cache is not None and _cache_is_valid(
+        cache, adata_real, pert_col, control_label
+    ):
+        logger.info("Real DE cache %s: hit", cache)
+        return pd.read_csv(cache, dtype={"target": str, "feature": str})
+    try:
+        pdex_module = importlib.import_module("pdex")
+    except ImportError as error:
+        raise ImportError(_INSTALL_HINT) from error
+    logger.info("Computing real DE with pdex (%d threads)", num_threads)
+    frame = pdex_module.pdex(
+        adata=adata_real,
+        groupby=pert_col,
+        mode="ref",
+        reference=control_label,
+        threads=num_threads,
+        is_log1p=True,
+        epsilon=0.0,
     )
-    os.replace(meta_tmp, meta_path)
-    logger.info("Stored real DE cache at %s", cache)
+    table = _to_pandas(frame)
+    if cache is not None:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        suffix = f".{os.getpid()}.tmp"
+        table_tmp = cache.with_name(f".{cache.name}{suffix}")
+        if hasattr(frame, "write_csv"):
+            frame.write_csv(table_tmp)  # same writer as cell-eval
+        else:
+            table.to_csv(table_tmp, index=False)
+        os.replace(table_tmp, cache)
+        _write_meta(cache, adata_real, pert_col, suffix)
+    return table
 
 
 def run_cell_eval(

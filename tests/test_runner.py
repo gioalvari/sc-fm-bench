@@ -68,7 +68,7 @@ def test_run_benchmark_writes_results(synthetic_config: BenchmarkConfig) -> None
     table = runner.format_table(summary)
     assert "| synthetic | linear | all |" in table
     additive_all = [line for line in table.splitlines() if "| additive | all |" in line]
-    assert additive_all and "/26)" in additive_all[0]
+    assert additive_all and "/78)" in additive_all[0]
     assert additive.n_defined["all"]["pearson_delta"] < 26
 
 
@@ -124,6 +124,8 @@ def test_evaluate_external_perfect_predictions(
     assert result.metrics["all"]["pearson_delta"] == pytest.approx(1.0)
     assert result.metrics["all"]["centroid_accuracy"] == pytest.approx(1.0)
     assert result.cell_eval
+    assert result.cell_level_model
+    assert result.metrics["all"]["de_overlap_at_k"] is not None
 
 
 def test_external_predictions_are_validated(
@@ -266,10 +268,12 @@ def test_cell_eval_artifacts_are_pruned(
     synthetic_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only results.csv/agg_results.csv survive unless artifacts are kept."""
+    seen: list[dict[str, object]] = []
 
     def fake_cell_eval(
         adata_pred: ad.AnnData, adata_real: ad.AnnData, outdir: Path, **kwargs: object
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        seen.append(kwargs)
         outdir.mkdir(parents=True, exist_ok=True)
         for name in ("results.csv", "agg_results.csv", "pred_de.csv", "real_de.csv"):
             (outdir / name).write_text("x\n")
@@ -298,6 +302,9 @@ def test_cell_eval_artifacts_are_pruned(
             expected | {"pred_de.csv", "real_de.csv"} if keep else expected
         )
     assert runner.prune_cell_eval_dir(synthetic_config.output_dir / "missing") == 0
+    # The real DE cache lives with the prepared data, outside the pruned outdir.
+    assert seen[0]["real_de_cache"] == runner.real_de_cache_path(synthetic_config, 1)
+    assert seen[0]["densify"] is True
 
 
 def test_gears_compat_excludes_perturbations(
@@ -326,3 +333,119 @@ def test_gears_compat_excludes_perturbations(
     )
     assert runner.gears_compat_for(off) is None
     assert not runner.prepared_dir(off, 1).name.endswith("_gearscompat")
+
+
+def test_de_recovery_uses_cached_real_de(
+    synthetic_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real DE is computed once per split, cached with prepared data, and scored."""
+    pytest.importorskip("pdex")
+    calls: list[Path | None] = []
+    original = runner.real_de_table
+
+    def counting(adata: ad.AnnData, **kwargs: object) -> pd.DataFrame:
+        cache = kwargs.get("cache")
+        calls.append(cache if isinstance(cache, Path) else None)
+        return original(adata, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(runner, "real_de_table", counting)
+    results = runner.run_benchmark(synthetic_config)
+    assert len(calls) == 1
+    cache = runner.real_de_cache_path(synthetic_config, 1)
+    assert calls[0] == cache and cache.is_file()
+    assert cache.parent == runner.prepared_dir(synthetic_config, 1)
+    by_name = {r.predictor: r for r in results if r.seed == 0}
+    assert all(not r.cell_level_model for r in results)
+    additive = by_name["additive"].metrics["all"]
+    assert 0.0 <= additive["de_overlap_at_k"] <= 1.0
+    assert 0.0 <= additive["de_average_precision"] <= 1.0
+    assert by_name["no_change"].metrics["all"]["de_overlap_at_k"] is None
+    frame = pd.read_parquet(str(by_name["linear"].per_perturbation_path))
+    assert {"de_n_real", "de_overlap_at_k", "de_average_precision"} <= set(
+        frame.columns
+    )
+    summary = runner.summarize(results, n_resamples=20)
+    assert "de_overlap_at_k" in set(summary["metric"])
+
+
+def test_de_recovery_failure_and_opt_out(
+    synthetic_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A DE failure is noted once per split; run_de_recovery=False skips it."""
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("no pdex")
+
+    monkeypatch.setattr(runner, "real_de_table", fail)
+    prepared = runner.prepare(synthetic_config)
+    spec = PredictorSpec(name="additive")
+    for _ in range(2):
+        result = runner.run_predictor(synthetic_config, prepared, spec, 0)
+        assert any("DE recovery failed" in note for note in result.notes)
+        assert "de_overlap_at_k" not in result.metrics["all"]
+    off = synthetic_config.model_copy(update={"run_de_recovery": False})
+    fresh = runner.prepare(off)
+    result = runner.run_predictor(off, fresh, spec, 0)
+    assert result.notes == []
+    assert "de_overlap_at_k" not in result.metrics["all"]
+
+
+def test_cell_eval_table_marks_pred_de_metrics(
+    synthetic_config: BenchmarkConfig,
+) -> None:
+    """Predicted-cell DE metrics are n/c for mean-only predictors only."""
+    assert runner.is_pred_de_metric("de_nsig_counts_pred")
+    assert runner.is_pred_de_metric("overlap_at_N")
+    assert runner.is_pred_de_metric("pr_auc")
+    assert not runner.is_pred_de_metric("de_nsig_counts_real")
+    assert not runner.is_pred_de_metric("pearson_edistance")
+    config = synthetic_config.model_copy(
+        update={"predictors": [PredictorSpec(name="additive")], "seeds": [0]}
+    )
+    base = runner.run_benchmark(config)[0]
+    values = {"de_nsig_counts_real": 5.0, "de_nsig_counts_pred": 9.0}
+    mean_only = base.model_copy(update={"cell_eval": values})
+    cells = base.model_copy(
+        update={
+            "cell_eval": values,
+            "predictor": "fm",
+            "source": "external",
+            "cell_level_model": True,
+        }
+    )
+    metrics = ["de_nsig_counts_real", "de_nsig_counts_pred"]
+    summary = runner.summarize_cell_eval([mean_only, cells], metrics, n_resamples=10)
+    table = runner.format_table(summary)
+    additive = [line for line in table.splitlines() if "| additive |" in line][0]
+    fm = [line for line in table.splitlines() if "| fm |" in line][0]
+    assert additive.endswith("| n/c | 5.000 |")
+    assert fm.endswith("| 9.000 | 5.000 |")
+    assert runner.summarize_cell_eval([base]).empty
+    shown = runner.format_table(runner.summarize([base]), show_defined=True)
+    assert "/" in shown.splitlines()[2]
+
+
+def test_defined_counts_sum_over_seeds_with_varying_splits() -> None:
+    """Different split sizes per seed are not mistaken for undefined values."""
+    from sc_fm_bench.results import BenchmarkResult, ComputeRecord
+
+    def result(seed: int, n: int, defined: int) -> BenchmarkResult:
+        return BenchmarkResult(
+            dataset="d",
+            predictor="p",
+            source="baseline",
+            seed=seed,
+            split_seed=seed,
+            split_type="gears_simulation",
+            n_genes=5,
+            metrics={"all": {"m": 0.5 + seed / 10}},
+            n_perturbations={"all": n},
+            n_defined={"all": {"m": defined}},
+            compute=ComputeRecord(python_version="3.11", platform="test"),
+        )
+
+    full = runner.summarize([result(1, 10, 10), result(2, 12, 12)], ["m"], 10)
+    assert "(" not in runner.format_table(full).splitlines()[-1]
+    assert "(22/22)" in runner.format_table(full, show_defined=True)
+    partial = runner.summarize([result(1, 10, 9), result(2, 12, 12)], ["m"], 10)
+    assert "(21/22)" in runner.format_table(partial)

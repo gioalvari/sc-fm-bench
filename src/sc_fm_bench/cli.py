@@ -10,7 +10,9 @@ from sc_fm_bench.data.harmonize import SYNTHETIC_KEY
 from sc_fm_bench.data.registry import DATASETS
 from sc_fm_bench.logging import get_logger
 from sc_fm_bench.models.predictors import PREDICTORS
+from sc_fm_bench.results import BenchmarkResult
 from sc_fm_bench.runner import (
+    CELL_EVAL_REPORT_METRICS,
     HEADLINE_METRICS,
     add_common_subgroup,
     evaluate_external,
@@ -23,6 +25,7 @@ from sc_fm_bench.runner import (
     run_benchmark,
     split_seed_for,
     summarize,
+    summarize_cell_eval,
     write_prepared,
 )
 
@@ -74,6 +77,28 @@ def prepare_command(
         typer.echo(str(directory))
 
 
+CELL_EVAL_TABLE_NOTE = (
+    "cell-eval (subgroup all). n/c: derived from the predicted cells' DE, "
+    "not comparable for mean-only predictors (synthetic cells); use "
+    "de_overlap_at_k / de_average_precision instead."
+)
+
+
+def _tables(
+    results: list[BenchmarkResult],
+    metrics: list[str],
+    cell_eval_metrics: list[str] | None,
+    show_defined: bool = False,
+) -> str:
+    """Render the per-subgroup table and, if requested, the cell-eval table."""
+    text = format_table(summarize(results, metrics), show_defined=show_defined)
+    if cell_eval_metrics:
+        cell_eval = summarize_cell_eval(results, cell_eval_metrics)
+        if not cell_eval.empty:
+            text += f"\n\n{CELL_EVAL_TABLE_NOTE}\n" + format_table(cell_eval)
+    return text
+
+
 KEEP_CELLEVAL_HELP = (
     "Keep cell-eval's full DE tables (pred_de.csv, real_de.csv); by default "
     "only results.csv and agg_results.csv are kept."
@@ -92,7 +117,13 @@ def run(
     if keep_celleval_artifacts:
         specification.keep_celleval_artifacts = True
     results = run_benchmark(specification, config_path=str(config))
-    typer.echo(format_table(summarize(add_common_subgroup(results))))
+    typer.echo(
+        _tables(
+            add_common_subgroup(results),
+            list(HEADLINE_METRICS),
+            list(CELL_EVAL_REPORT_METRICS),
+        )
+    )
 
 
 @app.command()
@@ -112,7 +143,9 @@ def evaluate(
     result = evaluate_external(
         specification, predictions, compute, name, config_path=str(config)
     )
-    typer.echo(format_table(summarize([result])))
+    typer.echo(
+        _tables([result], list(HEADLINE_METRICS), list(CELL_EVAL_REPORT_METRICS))
+    )
 
 
 @app.command()
@@ -121,11 +154,30 @@ def report(
     metric: list[str] = typer.Option(
         list(HEADLINE_METRICS), help="Metrics to show (repeatable)"
     ),
+    cell_eval_metric: list[str] = typer.Option(
+        list(CELL_EVAL_REPORT_METRICS),
+        help="cell-eval metrics to show (repeatable)",
+    ),
+    cell_eval: bool = typer.Option(
+        True, "--cell-eval/--no-cell-eval", help="Show the cell-eval table"
+    ),
+    show_defined: bool = typer.Option(
+        False, "--show-defined", help="Always show (defined/total) counts"
+    ),
 ) -> None:
     """Summarise result artifacts: mean and 95% bootstrap CI across seeds.
 
     Only the newest run per (predictor, seed, split) is used, and an
     ``all_common`` row compares predictors on a shared perturbation set.
+    cell-eval metrics derived from predicted-cell DE are shown as ``n/c`` for
+    mean-only predictors (``cell_level_model`` false).
     """
     results = add_common_subgroup(latest_results(load_results(results_dir)))
-    typer.echo(format_table(summarize(results, metric)))
+    typer.echo(
+        _tables(
+            results,
+            metric,
+            cell_eval_metric if cell_eval else None,
+            show_defined=show_defined,
+        )
+    )

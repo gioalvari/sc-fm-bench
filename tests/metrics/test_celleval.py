@@ -11,7 +11,7 @@ import pytest
 from anndata import AnnData
 from scipy import sparse
 
-from sc_fm_bench.metrics import run_cell_eval
+from sc_fm_bench.metrics import real_de_table, run_cell_eval
 
 
 def _adata(seed: int = 0, n_per_group: int = 20) -> AnnData:
@@ -243,3 +243,60 @@ def test_run_cell_eval_real_de_cache_real_backend(tmp_path: Path) -> None:
     assert cache.is_file()
     assert not (tmp_path / "b" / "real_de.csv").exists()
     pd.testing.assert_frame_equal(fresh, cached)
+
+
+def test_real_de_table_matches_cell_eval(tmp_path: Path) -> None:
+    """pdex real DE equals cell-eval's real_de.csv and is cached for reuse."""
+    pytest.importorskip("cell_eval")
+    pred, real = _adata(0, 30), _adata(1, 30)
+    cache = tmp_path / "cache" / "real_de.csv"
+    table = real_de_table(real, cache=cache, num_threads=1)
+    assert cache.is_file() and (cache.parent / "real_de.csv.meta.json").is_file()
+    run_cell_eval(
+        pred, real, tmp_path / "ce", num_threads=1, profile="minimal", densify=True
+    )
+    reference = pd.read_csv(tmp_path / "ce" / "real_de.csv")
+    key = ["target", "feature"]
+    pd.testing.assert_frame_equal(
+        table.sort_values(key).reset_index(drop=True),
+        reference.sort_values(key).reset_index(drop=True),
+        check_dtype=False,
+    )
+    cached = real_de_table(real, cache=cache, num_threads=1)
+    pd.testing.assert_frame_equal(cached, pd.read_csv(cache))
+    # cell-eval then reuses the cache instead of recomputing real DE.
+    run_cell_eval(
+        pred,
+        real,
+        tmp_path / "ce2",
+        num_threads=1,
+        profile="minimal",
+        real_de_cache=cache,
+    )
+    assert not (tmp_path / "ce2" / "real_de.csv").exists()
+    uncached = real_de_table(real, num_threads=1)
+    assert len(uncached) == len(table)
+
+
+def test_real_de_table_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pandas pdex result is cached via pandas; missing pdex raises ImportError."""
+    real = _adata(1)
+
+    def fake_pdex(adata: AnnData, **kwargs: Any) -> pd.DataFrame:
+        assert kwargs["reference"] == "control" and kwargs["epsilon"] == 0.0
+        return pd.DataFrame(
+            [(t, g, 0.01) for t in ("A", "B") for g in adata.var_names],
+            columns=["target", "feature", "fdr"],
+        )
+
+    fake = types.ModuleType("pdex")
+    fake.pdex = fake_pdex  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pdex", fake)
+    cache = tmp_path / "real_de.csv"
+    table = real_de_table(real, cache=cache)
+    pd.testing.assert_frame_equal(pd.read_csv(cache), table)
+    monkeypatch.setitem(sys.modules, "pdex", None)
+    with pytest.raises(ImportError, match="cell-eval"):
+        real_de_table(real)

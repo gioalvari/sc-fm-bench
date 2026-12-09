@@ -30,14 +30,35 @@ the moment they are.
   with the no-change, train-mean, additive and linear baselines, whose compute
   is measured on CPU? The primary comparison is each model against the best
   baseline per GEARS subgroup.
-- **Q3 DEG calibration.** Is the number of differentially expressed genes
-  implied by a model's predictions (predicted versus control) calibrated to
-  the number measured in held-out cells (real versus control)? Measured with
-  cell-eval's DE counts (`de_nsig_counts_pred` versus `de_nsig_counts_real`)
-  and DE overlap/recall metrics on cell-level predictions. For mean-only
-  predictors these counts come from synthesised cells (see Metrics) and depend
-  on the number of synthetic cells; this is a known limitation of Q3 for
-  mean-only baselines.
+- **Q3 DEG calibration.** Do a model's predictions recover the genes that
+  are differentially expressed in held-out cells, and, for models that
+  generate cells, is the number of DE genes they imply calibrated to the
+  number measured in held-out cells?
+  - *Primary DE metric, all models:* DE recovery at matched size. The real DE
+    set of each test perturbation is computed from real cells only (pdex
+    Wilcoxon versus control, as in cell-eval, FDR < 0.05); its size `k` fixes
+    how many genes of the prediction are scored. Genes are ranked by
+    |predicted mean - control mean| and we report the fraction of the top `k`
+    that are real DE genes (`de_overlap_at_k`, equal to recall at `k`) and the
+    average precision of the full ranking (`de_average_precision`). The
+    predicted DE count never enters, so mean-only baselines and cell-level
+    models (scored on the pseudobulk of their cells) are compared on equal
+    terms. Undefined when the real set is empty or the prediction has the
+    same shift for every gene (`no_change`). Reference points on Norman split 1: a
+    random ranking scores about 0.12 (both metrics, = k / n_genes); ranking
+    by the true held-out pseudobulk shift scores 0.67 overlap and 0.78
+    average precision (not 1, because the Wilcoxon test also weighs
+    variance and detection rate).
+  - *DE-count calibration, cell-level models only:* cell-eval's DE counts
+    (`de_nsig_counts_pred` versus `de_nsig_counts_real`) and every cell-eval
+    metric computed from the predicted cells' DE (overlap/precision at k, DE
+    direction and rank agreement, DE p-value PR/ROC AUC). For mean-only
+    predictors the cells are synthesised (see Metrics), so these numbers are
+    set by the synthesis (on Norman, splits 1-3: 557-579 real DE genes per
+    perturbation versus 0 for `no_change` and 913-3,794 for the other
+    baselines' synthetic cells), not by the model. Results carry `cell_level_model` (false for all
+    in-package baselines); reports show these metrics as `n/c` (not
+    comparable) when it is false.
 
 A null result (foundation models do not beat simple baselines per GPU-hour) is
 a valid outcome.
@@ -102,6 +123,21 @@ including control), `additive` (control + sum of single-gene deltas) and
 from Ahlmann-Eltze, Huber & Anders (Nat Methods 2025); deviations are listed
 in the predictor docstrings.
 
+**Linear baseline audit.** On Norman, `linear` scores below `train_mean` on
+unseen singles. An audit against the authors' R code found no porting bug
+(details in the `sc_fm_bench.models.predictors` module docstring). Like the R
+reference, the gene PCA is not centred per gene, so its first component
+tracks expression level; a few unseen CRISPRa targets that are highly
+expressed in control (CKS1B, SET, NCL) are extrapolated with the wrong sign
+and drive the mean gap (the per-perturbation median difference is about
+-0.02). The paper does not run the linear model on Norman singles; on its
+single-perturbation datasets it reports linear within about 0.03 of the mean
+baseline. We keep the paper's `ridge_penalty = 0.1` for fidelity;
+`ridge_penalty = 100` closes the gap (sensitivity analysis, not used for
+reported results). Deviation: our baselines fit on train + val
+(`fit_on: train_val`), the paper fits on train only; on Norman seed 1
+`fit_on: train` changes the linear unseen-single mean by less than 0.02.
+
 ## Metrics
 
 Computed per held-out perturbation on pseudobulk (mean) profiles, then
@@ -114,11 +150,19 @@ averaged per subgroup:
   training perturbation profiles), all genes and top-20 DE genes, and centroid
   accuracy (how often a prediction is closer to its own ground truth than to
   other held-out perturbations);
+- DE recovery at matched size (`de_overlap_at_k`, `de_average_precision`;
+  see Q3), the primary DE metric for every model;
 - cell-eval metrics (`MetricsEvaluator`, profile `full`) on cell-level
   predictions, including DE overlap, DE count and discrimination metrics.
   Mean-only predictors are expanded to cells by shifting resampled control
   cells by the predicted delta, so cell-to-cell noise is identical across
-  models.
+  models; their predicted-DE metrics are not comparable (see Q3).
+
+The real-cell DE table (control plus test cells of a split) does not depend
+on the model. It is computed once per split and cached next to the prepared
+data (`cell_eval_real_de.csv`, with a sidecar recording cell-eval/pdex
+versions, cells per perturbation and genes); DE recovery and cell-eval both
+read it.
 
 **DE genes used for evaluation** are the top 20 genes by absolute Welch
 t-statistic of held-out ground-truth cells versus control cells (the GEARS
