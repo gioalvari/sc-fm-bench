@@ -15,11 +15,13 @@ pseudobulks, predict test perturbations, score (delta metrics, Systema
 metrics, optional cell-eval) and record compute.
 """
 
+import hashlib
 import inspect
 import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,12 +40,14 @@ from sc_fm_bench.compute import (
 )
 from sc_fm_bench.configs.schema import BenchmarkConfig, PredictorSpec
 from sc_fm_bench.data.harmonize import (
+    COUNTS_LAYER,
     PERTURBATION_COL,
     RAW_PERTURBATION_COL,
+    TOTAL_COUNTS_COL,
     load_dataset,
 )
 from sc_fm_bench.data.labels import CONTROL_LABEL, is_combo, label_genes
-from sc_fm_bench.data.preprocess import pseudobulk, select_hvgs
+from sc_fm_bench.data.preprocess import normalize_log1p, pseudobulk, select_hvgs
 from sc_fm_bench.logging import get_logger
 from sc_fm_bench.metrics.celleval import run_cell_eval
 from sc_fm_bench.metrics.perturbation import per_perturbation_metrics, top_k_de_genes
@@ -56,7 +60,13 @@ from sc_fm_bench.metrics.systema import (
 from sc_fm_bench.models.cells import synthesize_cells
 from sc_fm_bench.models.predictors import PREDICTORS, get_predictor
 from sc_fm_bench.results.schema import ALL_SUBGROUP, BenchmarkResult, ComputeRecord
-from sc_fm_bench.tasks.split_gears import PerturbationSplit, simulation_split
+from sc_fm_bench.tasks.split_gears import (
+    EXCLUDED,
+    GEARS_COMPAT,
+    GearsCompat,
+    PerturbationSplit,
+    simulation_split,
+)
 
 logger = get_logger(__name__)
 
@@ -66,6 +76,10 @@ PREPARED_H5AD = "prepared.h5ad"
 SPLIT_JSON = "split.json"
 HEADLINE_METRICS = ("pearson_delta", "pearson_delta_top20de")
 SCPERTURB_SEPARATOR = "_"
+ALL_COMMON_SUBGROUP = "all_common"
+CELL_EVAL_KEEP = frozenset({"results.csv", "agg_results.csv"})
+RUN_ID_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
+CONFIG_HASH_LENGTH = 8
 
 
 @dataclass
@@ -172,7 +186,79 @@ def prepared_dir(config: BenchmarkConfig, split_seed: int) -> Path:
         f"{split.type}_seed{split_seed}_genes{split.train_gene_set_size}"
         f"_combo{split.combo_seen2_train_frac}_hvg{config.n_hvg}"
     )
+    if gears_compat_for(config) is not None:
+        name += "_gearscompat"
     return config.prepared_dir / config.dataset / name
+
+
+def gears_compat_for(config: BenchmarkConfig) -> GearsCompat | None:
+    """Return the GEARS label adjustments applied to ``config.dataset``.
+
+    Parameters
+    ----------
+    config
+        Benchmark configuration.
+
+    Returns
+    -------
+    GearsCompat or None
+        The dataset's :data:`GEARS_COMPAT` entry when
+        ``split.gears_compat`` is true, else ``None``.
+    """
+    if not config.split.gears_compat:
+        return None
+    return GEARS_COMPAT.get(config.dataset)
+
+
+def config_hash(config: BenchmarkConfig) -> str:
+    """Return a short, stable hash of the scientific configuration.
+
+    Output and cache locations and the cell-eval artifact flag are ignored,
+    so moving a run does not change its hash.
+
+    Parameters
+    ----------
+    config
+        Benchmark configuration.
+
+    Returns
+    -------
+    str
+        First characters of the SHA-256 of the canonical JSON dump.
+    """
+    payload = config.model_dump(
+        mode="json",
+        exclude={"output_dir", "prepared_dir", "keep_celleval_artifacts"},
+    )
+    text = json.dumps(payload, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:CONFIG_HASH_LENGTH]
+
+
+def new_run_id(config: BenchmarkConfig, now: datetime | None = None) -> str:
+    """Return a fresh run id ``<UTC timestamp>_<config hash>``.
+
+    A numeric suffix is added if that directory already exists, so runs never
+    overwrite each other.
+
+    Parameters
+    ----------
+    config
+        Benchmark configuration.
+    now
+        Timestamp to use (defaults to the current UTC time).
+
+    Returns
+    -------
+    str
+        Run id; results go to ``output_dir/<dataset>/<run id>/<predictor>/``.
+    """
+    stamp = (now or datetime.now(UTC)).strftime(RUN_ID_TIME_FORMAT)
+    base = f"{stamp}_{config_hash(config)}"
+    run_id, suffix = base, 1
+    while (config.output_dir / config.dataset / run_id).exists():
+        suffix += 1
+        run_id = f"{base}-{suffix}"
+    return run_id
 
 
 def _orientation(obs: pd.DataFrame) -> dict[str, list[str]]:
@@ -193,6 +279,7 @@ def _split_from_json(payload: Mapping[str, Any]) -> PerturbationSplit:
         test=list(payload["test"]),
         test_subgroup=dict(payload["test_subgroup"]),
         val_subgroup=dict(payload["val_subgroup"]),
+        excluded=list(payload.get("excluded", [])),
     )
 
 
@@ -228,11 +315,31 @@ def _finish(
     )
 
 
+def load_raw(config: BenchmarkConfig) -> ad.AnnData:
+    """Load the harmonised dataset with raw counts in ``.X``.
+
+    Only the selected genes are ever log-normalised (see :func:`prepare`),
+    which keeps peak memory near the size of the raw count matrix.
+
+    Parameters
+    ----------
+    config
+        Benchmark configuration.
+
+    Returns
+    -------
+    anndata.AnnData
+        Output of ``load_dataset(config.dataset, normalize=False)``.
+    """
+    return load_dataset(config.dataset, normalize=False)
+
+
 def prepare(
     config: BenchmarkConfig,
     split_seed: int | None = None,
     use_cache: bool = True,
     write_cache: bool = True,
+    raw: ad.AnnData | None = None,
 ) -> PreparedData:
     """Load, harmonise, split, select genes and pseudobulk one dataset.
 
@@ -247,6 +354,9 @@ def prepare(
     write_cache
         Write those files after preparing (they are the hand-off to external
         model environments).
+    raw
+        Dataset from :func:`load_raw`, to share one load across split seeds;
+        loaded here when omitted. Only its ``obs`` split columns are modified.
 
     Returns
     -------
@@ -260,7 +370,7 @@ def prepare(
         payload = json.loads((directory / SPLIT_JSON).read_text(encoding="utf-8"))
         cached = ad.read_h5ad(directory / PREPARED_H5AD)
         return _finish(cached, _split_from_json(payload), config, seed)
-    full = load_dataset(config.dataset)
+    full = load_raw(config) if raw is None else raw
     labels = full.obs[PERTURBATION_COL].astype(str)
     split = simulation_split(
         labels.unique().tolist(),
@@ -268,18 +378,49 @@ def prepare(
         train_gene_set_size=config.split.train_gene_set_size,
         combo_seen2_train_frac=config.split.combo_seen2_train_frac,
         orientation=_orientation(full.obs),
+        compat=gears_compat_for(config),
     )
+    if split.excluded:
+        logger.info(
+            "Excluding %d perturbations absent from GEARS' Norman data: %s",
+            len(split.excluded),
+            split.excluded,
+        )
     assignment = split.assignment()
     subgroups = {**split.val_subgroup, **split.test_subgroup}
     full.obs[SPLIT_COL] = labels.map(assignment).astype(str).to_numpy()
     full.obs[SUBGROUP_COL] = labels.map(subgroups).fillna("").astype(str).to_numpy()
     train_mask = (full.obs[SPLIT_COL] == "train").to_numpy()
-    targets = {gene for label in labels.unique() for gene in label_genes(label)}
+    keep_cells = (full.obs[SPLIT_COL] != EXCLUDED).to_numpy()
+    targets = {
+        gene
+        for label in labels.unique()
+        if label not in split.excluded
+        for gene in label_genes(label)
+    }
+    # Pass a row mask instead of slicing and normalise on the fly: neither a
+    # row-subset copy nor a log-normalised copy of all genes is created.
+    totals = full.obs[TOTAL_COUNTS_COL].to_numpy(dtype=np.float64)
     genes = select_hvgs(
-        full.X[train_mask], full.var_names.tolist(), config.n_hvg, sorted(targets)
+        full.X,
+        full.var_names.tolist(),
+        config.n_hvg,
+        sorted(targets),
+        row_mask=train_mask,
+        counts_totals=totals,
     )
-    adata = full[:, genes].copy()
-    del full
+    cells = np.flatnonzero(keep_cells)
+    gene_index = full.var_names.get_indexer(genes)
+    counts = sp.csr_matrix(full.X[:, gene_index], dtype=np.float32)[cells]
+    obs = full.obs.iloc[cells].copy()
+    var = full.var.iloc[gene_index].copy()
+    del full, raw
+    adata = ad.AnnData(
+        X=normalize_log1p(counts, totals=totals[cells]),
+        obs=obs,
+        var=var,
+        layers={COUNTS_LAYER: counts},
+    )
     adata.uns["dataset"] = config.dataset
     adata.uns["split_seed"] = seed
     prepared = _finish(adata, split, config, seed)
@@ -299,10 +440,19 @@ def write_prepared(prepared: PreparedData, directory: Path) -> None:
         Output directory (created if missing).
     """
     directory.mkdir(parents=True, exist_ok=True)
-    adata = prepared.adata.copy()
-    for column in adata.obs.columns:
-        if adata.obs[column].dtype == object:
-            adata.obs[column] = adata.obs[column].astype(str)
+    source = prepared.adata
+    obs = source.obs.copy()
+    for column in obs.columns:
+        if obs[column].dtype == object:
+            obs[column] = obs[column].astype(str)
+    # Shallow wrapper: matrices are written as they are, not copied.
+    adata = ad.AnnData(
+        X=source.X,
+        obs=obs,
+        var=source.var.copy(),
+        layers=dict(source.layers),
+        uns=dict(source.uns),
+    )
     adata.write_h5ad(directory / PREPARED_H5AD, compression="gzip")
     payload = {
         "dataset": prepared.dataset,
@@ -313,6 +463,7 @@ def write_prepared(prepared: PreparedData, directory: Path) -> None:
         "test": prepared.split.test,
         "test_subgroup": prepared.split.test_subgroup,
         "val_subgroup": prepared.split.val_subgroup,
+        "excluded": prepared.split.excluded,
         "genes": prepared.genes,
         "top_de": prepared.top_de,
     }
@@ -432,11 +583,42 @@ def _control_cells(prepared: PreparedData) -> sp.csr_matrix:
     return sp.csr_matrix(prepared.adata.X[labels == CONTROL_LABEL])
 
 
+def prune_cell_eval_dir(outdir: Path, keep: frozenset[str] = CELL_EVAL_KEEP) -> int:
+    """Delete cell-eval outputs the report does not need.
+
+    cell-eval writes per-perturbation (``results.csv``) and aggregated
+    (``agg_results.csv``) tables plus full differential-expression tables
+    (``pred_de.csv``, ``real_de.csv``, tens of MB per run). Only ``keep`` is
+    retained.
+
+    Parameters
+    ----------
+    outdir
+        cell-eval output directory.
+    keep
+        File names to keep.
+
+    Returns
+    -------
+    int
+        Number of bytes freed.
+    """
+    freed = 0
+    if not outdir.is_dir():
+        return freed
+    for path in outdir.iterdir():
+        if path.is_file() and path.name not in keep:
+            freed += path.stat().st_size
+            path.unlink()
+    logger.info("Pruned %.1f MB of cell-eval artifacts in %s", freed / 1e6, outdir)
+    return freed
+
+
 def _cell_eval(
     adata_pred: ad.AnnData,
     prepared: PreparedData,
     outdir: Path,
-    threads: int,
+    config: BenchmarkConfig,
 ) -> tuple[dict[str, float | None], list[str]]:
     try:
         _, agg = run_cell_eval(
@@ -445,11 +627,14 @@ def _cell_eval(
             outdir,
             pert_col=PERTURBATION_COL,
             control_label=CONTROL_LABEL,
-            num_threads=threads,
+            num_threads=config.cell_eval_threads,
         )
     except Exception as error:
         logger.exception("cell-eval failed")
         return {}, [f"cell-eval failed: {type(error).__name__}: {error}"]
+    finally:
+        if not config.keep_celleval_artifacts:
+            prune_cell_eval_dir(outdir)
     return _cell_eval_summary(agg), []
 
 
@@ -464,8 +649,8 @@ def _predictor_kwargs(spec: PredictorSpec, seed: int) -> dict[str, Any]:
     return kwargs
 
 
-def _run_dir(config: BenchmarkConfig, predictor: str) -> Path:
-    return config.output_dir / config.dataset / predictor
+def _run_dir(config: BenchmarkConfig, run_id: str, predictor: str) -> Path:
+    return config.output_dir / config.dataset / run_id / predictor
 
 
 def _write_result(
@@ -488,6 +673,7 @@ def run_predictor(
     spec: PredictorSpec,
     seed: int,
     config_path: str | None = None,
+    run_id: str | None = None,
 ) -> BenchmarkResult:
     """Fit, predict and score one in-package predictor for one seed.
 
@@ -503,12 +689,16 @@ def run_predictor(
         Run seed (synthetic cells, stochastic predictors).
     config_path
         Path recorded in the result for provenance.
+    run_id
+        Run id (see :func:`new_run_id`); a new one is created when omitted.
 
     Returns
     -------
     BenchmarkResult
-        Result, also written to ``output_dir/<dataset>/<predictor>/``.
+        Result, also written to
+        ``output_dir/<dataset>/<run_id>/<predictor>/``.
     """
+    run_id = run_id or new_run_id(config)
     np.random.seed(seed)
     predictor = get_predictor(spec.name, **_predictor_kwargs(spec, seed))
     with timed() as fit_time:
@@ -517,7 +707,7 @@ def run_predictor(
         pred = predictor.predict(prepared.test_labels)
     frame = score_predictions(prepared, pred)
     metrics, counts, n_defined = aggregate_by_subgroup(frame)
-    directory = _run_dir(config, spec.name)
+    directory = _run_dir(config, run_id, spec.name)
     notes: list[str] = []
     cell_eval: dict[str, float | None] = {}
     if config.run_cell_eval:
@@ -530,7 +720,7 @@ def run_predictor(
             rng,
         )
         outdir = directory / f"seed{seed}_split{prepared.split_seed}_cell_eval"
-        cell_eval, notes = _cell_eval(cells, prepared, outdir, config.cell_eval_threads)
+        cell_eval, notes = _cell_eval(cells, prepared, outdir, config)
     env = environment_info()
     compute = ComputeRecord(
         fit_seconds=fit_time.seconds,
@@ -548,6 +738,8 @@ def run_predictor(
         dataset=config.dataset,
         predictor=spec.name,
         source="baseline",
+        run_id=run_id,
+        config_hash=config_hash(config),
         seed=seed,
         split_seed=prepared.split_seed,
         split_type=config.split.type,
@@ -579,20 +771,27 @@ def run_benchmark(
     Returns
     -------
     list[BenchmarkResult]
-        One result per (seed, predictor).
+        One result per (seed, predictor), all under one new run id.
     """
     start = time.perf_counter()
-    cache: dict[int, PreparedData] = {}
-    results: list[BenchmarkResult] = []
+    run_id = new_run_id(config)
+    logger.info("Run id %s", run_id)
+    by_split: dict[int, list[int]] = {}
     for seed in config.seeds:
-        split_seed = split_seed_for(config, seed)
-        if split_seed not in cache:
-            cache[split_seed] = prepare(config, split_seed)
-        for spec in config.predictors:
-            logger.info("Running %s (seed %d, split %d)", spec.name, seed, split_seed)
-            results.append(
-                run_predictor(config, cache[split_seed], spec, seed, config_path)
-            )
+        by_split.setdefault(split_seed_for(config, seed), []).append(seed)
+    results: list[BenchmarkResult] = []
+    for split_seed, seeds in by_split.items():
+        # One split in memory at a time.
+        prepared = prepare(config, split_seed)
+        for seed in seeds:
+            for spec in config.predictors:
+                logger.info(
+                    "Running %s (seed %d, split %d)", spec.name, seed, split_seed
+                )
+                results.append(
+                    run_predictor(config, prepared, spec, seed, config_path, run_id)
+                )
+        del prepared
     logger.info("Benchmark finished in %.1f s", time.perf_counter() - start)
     return results
 
@@ -688,7 +887,7 @@ def evaluate_external(
     Returns
     -------
     BenchmarkResult
-        Result, also written to ``output_dir/<dataset>/<name>/``.
+        Result, also written to ``output_dir/<dataset>/<run_id>/<name>/``.
     """
     sidecar = ExternalCompute.model_validate_json(
         compute_path.read_text(encoding="utf-8")
@@ -699,7 +898,8 @@ def evaluate_external(
     pred = pseudobulk_predictions(adata_pred, prepared)
     frame = score_predictions(prepared, pred)
     metrics, counts, n_defined = aggregate_by_subgroup(frame)
-    directory = _run_dir(config, name)
+    run_id = new_run_id(config)
+    directory = _run_dir(config, run_id, name)
     notes = list(sidecar.notes)
     cell_eval: dict[str, float | None] = {}
     if config.run_cell_eval:
@@ -707,9 +907,7 @@ def evaluate_external(
             adata_pred, prepared, config.n_cells_per_perturbation, sidecar.seed
         )
         outdir = directory / f"seed{sidecar.seed}_split{split_seed}_cell_eval"
-        cell_eval, failures = _cell_eval(
-            cells, prepared, outdir, config.cell_eval_threads
-        )
+        cell_eval, failures = _cell_eval(cells, prepared, outdir, config)
         notes.extend(failures)
     env = environment_info()
     compute = ComputeRecord(
@@ -734,6 +932,8 @@ def evaluate_external(
         dataset=config.dataset,
         predictor=name,
         source="external",
+        run_id=run_id,
+        config_hash=config_hash(config),
         seed=sidecar.seed,
         split_seed=split_seed,
         split_type=config.split.type,
@@ -766,12 +966,145 @@ def load_results(results_dir: Path) -> list[BenchmarkResult]:
     results: list[BenchmarkResult] = []
     for path in sorted(results_dir.rglob("*.json")):
         try:
-            results.append(
-                BenchmarkResult.model_validate_json(path.read_text(encoding="utf-8"))
+            result = BenchmarkResult.model_validate_json(
+                path.read_text(encoding="utf-8")
             )
         except ValueError:
             logger.debug("Skipping non-result JSON %s", path)
+            continue
+        if result.per_perturbation_path:
+            # The parquet always sits next to its JSON; re-anchor the path so
+            # moved or copied result trees still resolve.
+            local = path.parent / Path(result.per_perturbation_path).name
+            result.per_perturbation_path = str(local)
+        results.append(result)
     return results
+
+
+def _result_key(result: BenchmarkResult) -> tuple[str, str, str, str, int, int]:
+    return (
+        result.dataset,
+        result.predictor,
+        result.source,
+        result.split_type,
+        result.seed,
+        result.split_seed,
+    )
+
+
+def latest_results(results: Sequence[BenchmarkResult]) -> list[BenchmarkResult]:
+    """Keep only the newest run of each (dataset, predictor, seed, split).
+
+    Re-running a configuration writes a new run directory instead of
+    overwriting; this keeps repeated runs from being counted as extra seeds.
+
+    Parameters
+    ----------
+    results
+        Result artifacts, possibly from several runs.
+
+    Returns
+    -------
+    list[BenchmarkResult]
+        One result per key, the one with the largest ``run_id`` (timestamps
+        sort chronologically; results without a run id count as oldest).
+    """
+    best: dict[tuple[str, str, str, str, int, int], BenchmarkResult] = {}
+    for result in results:
+        key = _result_key(result)
+        current = best.get(key)
+        if current is None or (result.run_id or "") >= (current.run_id or ""):
+            best[key] = result
+    dropped = len(results) - len(best)
+    if dropped:
+        logger.warning("Ignoring %d results superseded by newer runs", dropped)
+    return list(best.values())
+
+
+def _common_block(
+    indices: Sequence[int],
+    frames: Mapping[int, pd.DataFrame],
+    results: list[BenchmarkResult],
+) -> None:
+    present = [i for i in indices if i in frames]
+    if not present:
+        return
+    shared = set.intersection(*(set(frames[i].index) for i in present))
+    columns = sorted(
+        {c for i in present for c in frames[i].columns if c != SUBGROUP_COL}
+    )
+    defined = {
+        i: {
+            c: set(frames[i].index[frames[i][c].notna()]) & shared
+            for c in columns
+            if c in frames[i]
+        }
+        for i in present
+    }
+    common: dict[str, list[str]] = {}
+    for column in columns:
+        sets = [defined[i][column] for i in present if defined[i].get(column)]
+        common[column] = sorted(set.intersection(*sets)) if sets else []
+    for i in present:
+        metrics: dict[str, float | None] = {}
+        n_defined: dict[str, int] = {}
+        for column in columns:
+            labels = common[column] if defined[i].get(column) else []
+            n_defined[column] = len(labels)
+            value = frames[i].loc[labels, column].mean() if labels else np.nan
+            metrics[column] = float(value) if np.isfinite(value) else None
+        result = results[i]
+        results[i] = result.model_copy(
+            update={
+                "metrics": {**result.metrics, ALL_COMMON_SUBGROUP: metrics},
+                "n_perturbations": {
+                    **result.n_perturbations,
+                    ALL_COMMON_SUBGROUP: len(shared),
+                },
+                "n_defined": {**result.n_defined, ALL_COMMON_SUBGROUP: n_defined},
+            }
+        )
+
+
+def add_common_subgroup(results: Sequence[BenchmarkResult]) -> list[BenchmarkResult]:
+    """Add an ``all_common`` subgroup averaged over a shared perturbation set.
+
+    ``all`` averages each metric over the perturbations where it is defined,
+    which can differ between predictors. ``all_common`` restricts, per
+    (dataset, split type, split seed) and metric, to the perturbations where
+    *every* predictor with at least one defined value has a defined value, so
+    predictors are compared on the same set. A predictor with no defined
+    value (e.g. Pearson correlation of the constant ``no_change`` prediction)
+    stays ``None`` and does not shrink the set. Results whose per-perturbation
+    parquet is missing are returned unchanged.
+
+    Parameters
+    ----------
+    results
+        Result artifacts.
+
+    Returns
+    -------
+    list[BenchmarkResult]
+        Copies with ``metrics``, ``n_perturbations`` and ``n_defined`` extended
+        by ``"all_common"`` (``n_defined`` is the size of the common set).
+    """
+    out = list(results)
+    frames: dict[int, pd.DataFrame] = {}
+    groups: dict[tuple[str, str, int], list[int]] = {}
+    for i, result in enumerate(out):
+        path = result.per_perturbation_path
+        if path and Path(path).is_file():
+            frames[i] = pd.read_parquet(path)
+        else:
+            logger.warning(
+                "No per-perturbation file for %s seed %d", result.predictor, result.seed
+            )
+        key = (result.dataset, result.split_type, result.split_seed)
+        groups.setdefault(key, []).append(i)
+    for indices in groups.values():
+        _common_block(indices, frames, out)
+    return out
 
 
 def summarize(
@@ -780,6 +1113,9 @@ def summarize(
     n_resamples: int = 1_000,
 ) -> pd.DataFrame:
     """Aggregate results across seeds with 95% bootstrap CIs.
+
+    Repeated runs of the same (dataset, predictor, seed, split) are reduced to
+    the newest one first (:func:`latest_results`).
 
     Parameters
     ----------
@@ -799,7 +1135,7 @@ def summarize(
         value).
     """
     rows: list[dict[str, Any]] = []
-    for result in results:
+    for result in latest_results(results):
         for subgroup, subgroup_metrics in result.metrics.items():
             for metric in metrics:
                 rows.append(

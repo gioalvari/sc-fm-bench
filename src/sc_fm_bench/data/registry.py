@@ -32,6 +32,8 @@ class DatasetSpec:
         Zenodo record identifier.
     license
         SPDX license identifier of the data.
+    download_url
+        Explicit URL for files not hosted in the scPerturb Zenodo record.
     """
 
     key: str
@@ -41,10 +43,13 @@ class DatasetSpec:
     description: str
     record: str = ZENODO_RECORD
     license: str = SCPERTURB_LICENSE
+    download_url: str | None = None
 
     @property
     def url(self) -> str:
-        """Return the Zenodo download URL for this file."""
+        """Return the download URL (Zenodo unless ``download_url`` is set)."""
+        if self.download_url is not None:
+            return self.download_url
         return ZENODO_URL_TEMPLATE.format(record=self.record, name=self.filename)
 
 

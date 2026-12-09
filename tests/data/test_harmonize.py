@@ -12,6 +12,7 @@ from sc_fm_bench.data import harmonize
 from sc_fm_bench.data.labels import is_combo, label_genes, make_label
 from sc_fm_bench.data.preprocess import (
     dispersion_scores,
+    library_sizes,
     normalize_log1p,
     pseudobulk,
     select_hvgs,
@@ -104,3 +105,56 @@ def test_load_dataset_from_file_and_missing(tmp_path: Path) -> None:
     loaded = harmonize.load_dataset("norman2019", root=tmp_path, download=False)
     assert loaded.uns["dataset"] == "norman2019"
     assert loaded.n_vars == 8
+
+
+def test_csc_and_csr_normalisation_agree() -> None:
+    """The chunked CSC path equals the CSR path and shares index arrays."""
+    rng = np.random.default_rng(1)
+    counts = rng.poisson(1.0, size=(50, 30)).astype(np.float32)
+    counts[3] = 0.0
+    csr = normalize_log1p(sp.csr_matrix(counts))
+    csc_in = sp.csc_matrix(counts)
+    csc = normalize_log1p(csc_in)
+    assert csc.format == "csc"
+    assert np.shares_memory(csc.indices, csc_in.indices)
+    np.testing.assert_array_equal(csr.toarray(), csc.toarray())
+    totals = library_sizes(sp.csc_matrix(counts))
+    np.testing.assert_array_equal(totals, counts.sum(axis=1))
+    np.testing.assert_array_equal(library_sizes(counts), counts.sum(axis=1))
+    subset = normalize_log1p(sp.csr_matrix(counts[:, :10]), totals=totals)
+    np.testing.assert_array_equal(subset.toarray(), csr.toarray()[:, :10])
+
+
+def test_hvg_on_counts_with_mask_equals_lognorm_subset() -> None:
+    """On-the-fly normalisation with a row mask equals the materialised path."""
+    rng = np.random.default_rng(2)
+    counts = rng.poisson(rng.gamma(2, 2, size=40), size=(120, 40)).astype(np.float32)
+    genes = [f"g{i}" for i in range(40)]
+    mask = rng.random(120) < 0.6
+    lognorm = normalize_log1p(sp.csr_matrix(counts))
+    expected = select_hvgs(lognorm[mask], genes, 12, force_include=["g1"])
+    totals = library_sizes(counts)
+    for matrix in (sp.csc_matrix(counts), counts):
+        chosen = select_hvgs(
+            matrix,
+            genes,
+            12,
+            force_include=["g1"],
+            row_mask=mask,
+            counts_totals=totals,
+        )
+        assert chosen == expected
+    np.testing.assert_allclose(
+        dispersion_scores(lognorm, row_mask=mask),
+        dispersion_scores(lognorm[mask].toarray()),
+    )
+
+
+def test_harmonize_can_keep_counts_in_x() -> None:
+    """normalize=False keeps raw counts in .X and stores library sizes."""
+    adata = harmonize.load_dataset("synthetic", normalize=False)
+    assert adata.uns["x_is_counts"]
+    assert adata.X is adata.layers["counts"]
+    np.testing.assert_allclose(
+        adata.obs["total_counts"], np.asarray(adata.X.sum(axis=1)).ravel()
+    )

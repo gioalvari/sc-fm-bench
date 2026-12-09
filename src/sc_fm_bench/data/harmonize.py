@@ -10,7 +10,7 @@ import scipy.sparse as sp
 
 from sc_fm_bench.data.download import dataset_path, download_dataset
 from sc_fm_bench.data.labels import CONTROL_LABEL, make_label
-from sc_fm_bench.data.preprocess import normalize_log1p
+from sc_fm_bench.data.preprocess import library_sizes, normalize_log1p
 from sc_fm_bench.data.registry import DATASETS
 from sc_fm_bench.data.synthetic import make_synthetic_perturbation_data
 from sc_fm_bench.logging import get_logger
@@ -20,6 +20,7 @@ logger = get_logger(__name__)
 PERTURBATION_COL = "perturbation"
 RAW_PERTURBATION_COL = "perturbation_raw"
 COUNTS_LAYER = "counts"
+TOTAL_COUNTS_COL = "total_counts"
 SYNTHETIC_KEY = "synthetic"
 
 SCPERTURB_PERTURBATION_COL = "perturbation"
@@ -57,12 +58,14 @@ def harmonize_scperturb(
     adata: ad.AnnData,
     control_label: str = SCPERTURB_CONTROL_LABEL,
     separator: str = SCPERTURB_COMBO_SEPARATOR,
+    normalize: bool = True,
 ) -> ad.AnnData:
     """Harmonise an scPerturb ``.h5ad`` (raw counts in ``.X``).
 
     The returned object has raw counts in ``layers["counts"]``, log-normalised
-    expression (``normalize_total`` to 1e4 then ``log1p``) in ``.X``, canonical
-    labels in ``obs["perturbation"]`` and the source label in
+    expression (``normalize_total`` to 1e4 then ``log1p``) in ``.X``, per-cell
+    library sizes in ``obs["total_counts"]``, canonical labels in
+    ``obs["perturbation"]`` and the source label in
     ``obs["perturbation_raw"]``. Gene symbols are the (made unique)
     ``var_names``.
 
@@ -74,11 +77,18 @@ def harmonize_scperturb(
         Source control label.
     separator
         Source combination separator.
+    normalize
+        If false, ``.X`` is the raw count matrix (the same object as
+        ``layers["counts"]``) and ``uns["x_is_counts"]`` is true. Callers then
+        normalise a gene subset themselves with ``obs["total_counts"]``,
+        which avoids materialising a log-normalised copy of all genes.
 
     Returns
     -------
     anndata.AnnData
-        Harmonised copy.
+        Harmonised object. To bound peak memory the count matrix is not
+        copied: ``layers["counts"]`` is ``adata.X`` itself (float32, CSR or
+        CSC as stored) and, for CSC input, ``.X`` shares its index arrays.
 
     Raises
     ------
@@ -86,7 +96,13 @@ def harmonize_scperturb(
         If ``.X`` does not hold non-negative integer counts or no control cells
         are present.
     """
-    counts = sp.csr_matrix(adata.X, dtype=np.float32)
+    counts = adata.X
+    if not sp.issparse(counts) or counts.format not in ("csr", "csc"):
+        counts = sp.csr_matrix(counts, dtype=np.float32)
+    elif counts.dtype != np.float32:
+        counts = counts.astype(np.float32)
+    if not counts.has_canonical_format:
+        counts.sum_duplicates()
     sample = counts.data[: min(counts.data.size, 1_000_000)]
     if sample.size and (
         np.any(sample < 0) or not np.allclose(sample, np.round(sample))
@@ -103,18 +119,21 @@ def harmonize_scperturb(
     obs = adata.obs.copy()
     obs[RAW_PERTURBATION_COL] = raw_labels.to_numpy()
     obs[PERTURBATION_COL] = pd.Categorical(labels.to_numpy())
+    totals = library_sizes(counts)
+    obs[TOTAL_COUNTS_COL] = totals
     var = adata.var.copy()
     out = ad.AnnData(
-        X=normalize_log1p(counts),
+        X=normalize_log1p(counts, totals=totals) if normalize else counts,
         obs=obs,
         var=var,
         layers={COUNTS_LAYER: counts},
     )
+    out.uns["x_is_counts"] = not normalize
     out.var_names_make_unique()
     return out
 
 
-Harmonizer = Callable[[ad.AnnData], ad.AnnData]
+Harmonizer = Callable[..., ad.AnnData]
 
 HARMONIZERS: dict[str, Harmonizer] = {
     "norman2019": harmonize_scperturb,
@@ -135,7 +154,7 @@ def available_datasets() -> list[str]:
 
 
 def load_dataset(
-    key: str, root: Path | None = None, download: bool = True
+    key: str, root: Path | None = None, download: bool = True, normalize: bool = True
 ) -> ad.AnnData:
     """Load and harmonise a dataset by registry key.
 
@@ -147,6 +166,8 @@ def load_dataset(
         Raw-data cache directory.
     download
         Download the file if it is missing.
+    normalize
+        Passed to the harmoniser; ``False`` keeps raw counts in ``.X``.
 
     Returns
     -------
@@ -159,7 +180,9 @@ def load_dataset(
         If the file is missing and ``download`` is false.
     """
     if key == SYNTHETIC_KEY:
-        harmonized = harmonize_scperturb(make_synthetic_perturbation_data())
+        harmonized = harmonize_scperturb(
+            make_synthetic_perturbation_data(), normalize=normalize
+        )
         harmonized.uns["dataset"] = key
         return harmonized
     harmonizer = HARMONIZERS[key]
@@ -169,7 +192,7 @@ def load_dataset(
             raise FileNotFoundError(f"{path} missing; run `scfmbench download {key}`")
         path = download_dataset(key, root)
     logger.info("Reading %s", path)
-    harmonized = harmonizer(ad.read_h5ad(path))
+    harmonized = harmonizer(ad.read_h5ad(path), normalize=normalize)
     harmonized.uns["dataset"] = key
     logger.info(
         "Harmonised %s: %d cells x %d genes, %d labels",

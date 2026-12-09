@@ -54,9 +54,15 @@ cell-eval failure is recorded in each result's `notes`.
 `SCFMBENCH_DATA_DIR` changes the download directory. `run` prepares the data
 (cached under `data/prepared/`), fits every baseline for every seed, and writes
 one JSON result plus a per-perturbation parquet file per run under
-`results/<dataset>/<predictor>/`. `report` prints mean and 95% bootstrap
-interval across seeds per predictor and GEARS subgroup; add
-`--metric mse --metric centroid_accuracy` for other metrics.
+`results/<dataset>/<run id>/<predictor>/` (run id = UTC timestamp + config
+hash, so runs never overwrite each other). cell-eval output is pruned to
+`results.csv` and `agg_results.csv`; pass `--keep-celleval-artifacts` to `run`
+or `evaluate` to keep its full DE tables (~90 MB per run on Norman). `report`
+prints mean and 95% bootstrap interval across seeds per predictor and GEARS
+subgroup, plus `all_common` (all subgroups, restricted to the perturbations
+every predictor has a defined value for), using the newest run per
+predictor and seed; add `--metric mse --metric centroid_accuracy` for other
+metrics.
 `configs/synthetic-smoke.yaml` runs in seconds on an in-memory synthetic
 dataset.
 
@@ -80,13 +86,15 @@ The full contract is in
 
 - No foundation model has been evaluated yet, so none of the three questions
   is answered.
-- The GEARS split is re-implemented, not imported. Its sampling logic is
-  tested against a verbatim port, but the scPerturb Norman labels have not
-  been compared with GEARS' own Norman files; combination label orientation
-  and gene symbol updates can change which seen-2 combinations land in test.
-- With the default single split, the deterministic baselines have
-  zero-width intervals across seeds; variation across splits needs
-  `split.vary_with_seed: true`.
+- The GEARS split is re-implemented, not imported. On Norman it matches
+  GEARS' split of its own data exactly (seeds 1-5) only after a symbol alias
+  and the exclusion of six perturbations GEARS drops
+  (`split.gears_compat`, see docs/DATASETS.md). GEARS' cells differ (91,205
+  vs 111,445 cells, different QC), so per-perturbation profiles are not
+  identical to GEARS'.
+- The Norman config varies the split with the seed (`vary_with_seed: true`);
+  with a single fixed split the deterministic baselines would have
+  zero-width intervals.
 - `no_change` predicts a zero delta, so its delta Pearson correlations are
   undefined (reported as missing, not as zero). The same holds for `additive`
   on perturbations with no seen single gene. Subgroup means skip undefined
@@ -99,7 +107,10 @@ The full contract is in
   need care.
 - Gene selection uses a simple dispersion criterion, not scanpy's
   implementation; HVG sets will differ slightly from published pipelines.
-- Peak memory is the process-wide high-water mark, not per-model memory.
+- Peak memory is the process-wide high-water mark (including data
+  preparation), not per-model memory. On macOS it also counts freed memory
+  that libmalloc keeps cached; run with `MallocLargeCache=0` for figures close
+  to the live peak (Norman `prepare`, three splits: 4.4 GB vs 8.0 GB).
 - GPU-hours of external models are self-reported in the sidecar JSON.
 - The Replogle files are registered but have not been inspected.
 

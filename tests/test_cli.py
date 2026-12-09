@@ -50,14 +50,18 @@ def test_prepare_run_report(tmp_path: Path) -> None:
     prepared = runner.invoke(app, ["prepare", "--config", str(config)])
     assert prepared.exit_code == 0, prepared.output
     assert list((tmp_path / "prepared" / "synthetic").glob("*/prepared.h5ad"))
-    result = runner.invoke(app, ["run", "--config", str(config)])
+    result = runner.invoke(
+        app, ["run", "--config", str(config), "--keep-celleval-artifacts"]
+    )
     assert result.exit_code == 0, result.output
     assert "pearson_delta_top20de" in result.output
+    assert "| synthetic | linear | all_common |" in result.output
     report = runner.invoke(
         app, ["report", str(tmp_path / "results"), "--metric", "mse"]
     )
     assert report.exit_code == 0
     assert "| synthetic | linear | combo_seen2 |" in report.output
+    assert "| synthetic | linear | all_common |" in report.output
     assert "mse" in report.output
 
 
@@ -93,6 +97,7 @@ def test_evaluate_command(tmp_path: Path) -> None:
             str(sidecar),
             "--name",
             "oracle",
+            "--keep-celleval-artifacts",
         ],
     )
     assert result.exit_code == 0, result.output

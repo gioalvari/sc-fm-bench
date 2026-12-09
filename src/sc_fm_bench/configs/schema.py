@@ -10,7 +10,13 @@ DEFAULT_PREDICTORS = ["no_change", "train_mean", "additive", "linear"]
 
 
 class SplitConfig(BaseModel):
-    """GEARS ``simulation`` split settings (GEARS defaults)."""
+    """GEARS ``simulation`` split settings (GEARS defaults).
+
+    ``gears_compat`` applies the dataset's entry in
+    :data:`sc_fm_bench.tasks.split_gears.GEARS_COMPAT` (symbol aliases and
+    GEARS perturbation-graph exclusions) so that the split equals GEARS' split
+    of its own copy of the data; it is a no-op for datasets without an entry.
+    """
 
     model_config = ConfigDict(extra="forbid")
     type: Literal["gears_simulation"] = "gears_simulation"
@@ -18,6 +24,7 @@ class SplitConfig(BaseModel):
     train_gene_set_size: float = Field(default=0.75, gt=0, lt=1)
     combo_seen2_train_frac: float = Field(default=0.75, gt=0, lt=1)
     vary_with_seed: bool = False
+    gears_compat: bool = True
 
 
 class PredictorSpec(BaseModel):
@@ -38,6 +45,9 @@ class BenchmarkConfig(BaseModel):
     in-package baselines are fitted on: ``"train_val"`` (default) folds the
     GEARS validation perturbations into training because the baselines have no
     tuned hyperparameters; ``"train"`` uses the GEARS train set only.
+    ``keep_celleval_artifacts`` keeps cell-eval's large differential
+    expression tables (``pred_de.csv``, ``real_de.csv``); by default only the
+    per-perturbation and aggregated tables are kept.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -54,6 +64,7 @@ class BenchmarkConfig(BaseModel):
     n_cells_per_perturbation: int = Field(default=100, ge=1)
     run_cell_eval: bool = False
     cell_eval_threads: int = Field(default=4, ge=1)
+    keep_celleval_artifacts: bool = False
     output_dir: Path = Path("results")
     prepared_dir: Path = Path("data") / "prepared"
 

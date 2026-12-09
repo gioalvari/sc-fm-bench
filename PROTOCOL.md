@@ -60,15 +60,33 @@ logic and RNG calls. Test perturbations fall into four subgroups:
 test perturbation sets are checked to be disjoint at runtime. Results are
 always reported per subgroup as well as overall.
 
-The default uses one split (GEARS seed 1) and three or more run seeds;
-`split.vary_with_seed: true` instead uses each run seed as the split seed. In
-the first case the in-package baselines are deterministic and their
-across-seed intervals are degenerate; this is reported, not hidden.
+**Split fidelity.** With `split.gears_compat: true` (default) the split
+equals, perturbation for perturbation, the split GEARS 0.1.2 computes on its
+own copy of Norman 2019 (checked for seeds 1-5). This needs one symbol alias
+(`RHOXF2` -> `RHOXF2BB`) and the exclusion of the six perturbations GEARS
+drops because their genes are not in its GO perturbation graph (`IER5L`,
+`IER5L+LYL1`, `KIAA1804`, `RHOXF2`, `RHOXF2+SET`, `RHOXF2+ZBTB25`). Excluded
+perturbations are neither trained on nor evaluated. Details:
+[docs/DATASETS.md](docs/DATASETS.md#split-fidelity-vs-gears).
 
-In-package baselines have no tuned hyperparameters, so by default
-(`fit_on: train_val`) they are fitted on GEARS train + val perturbations.
-Foundation models may use val for early stopping or selection and should then
-state whether they refit on train + val.
+**Seeds.** The Norman config uses `split.vary_with_seed: true` with seeds
+1, 2, 3: each run seed is also the GEARS split seed, so intervals reflect
+variation across splits, not only across stochastic fits. GEARS (Roohani et
+al. 2024) reports means over five simulation splits (seeds 1-5); Ahlmann-Eltze
+et al. (2025) use five seeds (1-5) for Norman, with their own random
+double-perturbation split rather than the GEARS simulation split, and seeds
+1-2 with the GEARS simulation split for the single-perturbation datasets.
+Three is the minimum enforced by the config schema; seeds 4-5 can be added
+for direct comparison with GEARS.
+
+**Fitting data (`fit_on`).** By default (`fit_on: train_val`) every model,
+foundation models included, may fit on the GEARS train + val perturbations.
+Val may additionally be used for early stopping and model or checkpoint
+selection. The test perturbations are never used for fitting, early
+stopping, selection or tuning. Models report in their sidecar whether they
+used val for early stopping/selection, refit on train + val, or both.
+In-package baselines have no tuned hyperparameters and are fitted directly on
+train + val. `fit_on: train` restricts fitting to the GEARS train set.
 
 ## Gene selection
 
@@ -120,6 +138,19 @@ seeds (not cells or perturbations). Undefined metrics (for example Pearson
 correlation of a constant `no_change` prediction) stay missing and are shown
 as such; subgroup means are over defined values only and the number of
 defined values is stored (`n_defined`) and shown as `(k/n)` in reports.
+
+Because skipping undefined values can make predictors average over different
+perturbations, reports add an `all_common` row: per dataset, split seed and
+metric, the mean over the perturbations where *every* predictor with at least
+one defined value is defined. A predictor with no defined value at all (e.g.
+Pearson delta of `no_change`) is shown as missing there and does not shrink
+the common set. Comparisons between predictors use `all_common`.
+
+Each `run` or `evaluate` call writes to a new directory
+`results/<dataset>/<run id>/<predictor>/`, with run id
+`<UTC timestamp>_<config hash>`; files are never overwritten. When several
+runs of the same (dataset, predictor, seed, split seed) are present, reports
+use the newest one.
 
 ## Compute reporting (mandatory)
 

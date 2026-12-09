@@ -7,25 +7,32 @@ the core package only through files.
 ## 1. Inputs written by `scfmbench prepare --config <yaml>`
 
 Directory:
-`<prepared_dir>/<dataset>/gears_simulation_seed<S>_genes<f>_combo<g>_hvg<N>/`
+`<prepared_dir>/<dataset>/gears_simulation_seed<S>_genes<f>_combo<g>_hvg<N>[_gearscompat]/`
+(suffix `_gearscompat` when GEARS label compatibility applies, see
+`docs/DATASETS.md`)
 
-- `prepared.h5ad`: all cells, restricted to the selected genes.
+- `prepared.h5ad`: all cells except those of excluded perturbations,
+  restricted to the selected genes.
   - `.X`: `log1p(normalize_total 1e4)` expression (CSR).
   - `layers["counts"]`: raw counts (for models that tokenise counts).
   - `obs["perturbation"]`: `control`, `A` or `A+B` (sorted symbols).
   - `obs["perturbation_raw"]`: source label.
+  - `obs["total_counts"]`: library size over all genes (before gene
+    selection).
   - `obs["split"]`: `train`, `val` or `test` (GEARS simulation split).
   - `obs["subgroup"]`: GEARS subgroup for val/test perturbations
     (`combo_seen0`, `combo_seen1`, `combo_seen2`, `unseen_single`), empty
     for train.
 - `split.json`: `train`, `val`, `test` label lists, `test_subgroup`,
-  `val_subgroup`, `genes` (column order), `split_seed`, and `top_de`
+  `val_subgroup`, `excluded` (perturbations left out, as GEARS does),
+  `genes` (column order), `split_seed`, and `top_de`
   (evaluation-only DE genes; **must not** be used for training or model
   selection).
 
-Models may train on `train` cells (and `control`) and use `val` for early
-stopping or hyperparameter selection. `test` cells must not be read before
-predictions are final.
+Models may fit on `train` and `val` cells (and `control`); `val` may also be
+used for early stopping and model/checkpoint selection. State in the sidecar
+`notes` which of these were done (early stopping on val, refit on
+train + val). `test` cells must not be read before predictions are final.
 
 ## 2. Predictions: one `.h5ad` per (model, seed)
 
@@ -76,5 +83,7 @@ scfmbench evaluate --config configs/norman2019-baselines.yaml \
 
 Predictions are averaged per perturbation and scored with exactly the same
 code as the in-package baselines. Results go to
-`<output_dir>/<dataset>/<name>/seed<seed>_split<split_seed>.json` plus a
-per-perturbation parquet file and, if enabled, cell-eval outputs.
+`<output_dir>/<dataset>/<run id>/<name>/seed<seed>_split<split_seed>.json`
+(run id = UTC timestamp + config hash) plus a per-perturbation parquet file
+and, if enabled, cell-eval's `results.csv`/`agg_results.csv`
+(`--keep-celleval-artifacts` keeps its DE tables too).

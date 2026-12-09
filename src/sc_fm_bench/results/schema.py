@@ -39,6 +39,9 @@ class BenchmarkResult(BaseModel):
     (``"all"`` plus GEARS subgroups); ``n_perturbations`` the matching counts
     and ``n_defined`` the number of non-missing values per metric.
     Per-perturbation values live in the parquet file next to the JSON.
+    ``run_id`` (``<UTC timestamp>_<config hash>``) names the run directory;
+    ``config_hash`` identifies the scientific configuration. Both are
+    ``None`` in artifacts written before they were introduced.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -46,6 +49,8 @@ class BenchmarkResult(BaseModel):
     dataset: str
     predictor: str
     source: Literal["baseline", "external"]
+    run_id: str | None = None
+    config_hash: str | None = None
     seed: int
     split_seed: int
     split_type: str

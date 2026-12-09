@@ -183,3 +183,146 @@ def test_summarize_handles_empty_and_single_seed(tmp_path: Path) -> None:
     empty = runner.summarize([])
     assert empty.empty
     assert runner.format_table(empty) == "No results found."
+
+
+def test_runs_never_overwrite_and_report_uses_latest(
+    synthetic_config: BenchmarkConfig,
+) -> None:
+    """Each run gets its own directory; summaries keep the newest run only."""
+    config = synthetic_config.model_copy(
+        update={"predictors": [PredictorSpec(name="additive")]}
+    )
+    first = runner.run_benchmark(config)
+    second = runner.run_benchmark(config)
+    assert first[0].run_id != second[0].run_id
+    assert first[0].config_hash == second[0].config_hash
+    run_dirs = sorted((config.output_dir / "synthetic").iterdir())
+    assert len(run_dirs) == 2
+    assert (run_dirs[0] / "additive" / "seed0_split1.json").is_file()
+    loaded = runner.load_results(config.output_dir)
+    assert len(loaded) == 6
+    latest = runner.latest_results(loaded)
+    assert {r.run_id for r in latest} == {second[0].run_id}
+    summary = runner.summarize(loaded, n_resamples=20)
+    assert summary["n_seeds"].max() == 3
+
+
+def test_run_id_and_config_hash(synthetic_config: BenchmarkConfig) -> None:
+    """Run ids embed a timestamp and config hash and get a suffix on clashes."""
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    digest = runner.config_hash(synthetic_config)
+    run_id = runner.new_run_id(synthetic_config, now)
+    assert run_id == f"20260102T030405Z_{digest}"
+    (synthetic_config.output_dir / "synthetic" / run_id).mkdir(parents=True)
+    assert runner.new_run_id(synthetic_config, now) == f"{run_id}-2"
+    moved = synthetic_config.model_copy(update={"output_dir": Path("elsewhere")})
+    assert runner.config_hash(moved) == digest
+    other = synthetic_config.model_copy(update={"n_hvg": 30})
+    assert runner.config_hash(other) != digest
+
+
+def test_all_common_restricts_to_shared_defined_set(
+    synthetic_config: BenchmarkConfig, tmp_path: Path
+) -> None:
+    """all_common averages every predictor over the same perturbations."""
+    results = runner.run_benchmark(synthetic_config)
+    moved = tmp_path / "moved"
+    import shutil
+
+    shutil.copytree(synthetic_config.output_dir, moved)
+    loaded = runner.load_results(moved)
+    assert all(str(moved) in str(r.per_perturbation_path) for r in loaded)
+    common = runner.add_common_subgroup(loaded)
+    metric = "pearson_delta"
+    frames = {
+        (r.predictor, r.seed): pd.read_parquet(str(r.per_perturbation_path))
+        for r in results
+    }
+    defined = [
+        set(f.index[f[metric].notna()])
+        for f in frames.values()
+        if f[metric].notna().any()
+    ]
+    shared = sorted(set.intersection(*defined))
+    for result in common:
+        frame = frames[(result.predictor, result.seed)]
+        value = result.metrics["all_common"][metric]
+        if frame[metric].notna().any():
+            assert value == pytest.approx(frame.loc[shared, metric].mean())
+            assert result.n_defined["all_common"][metric] == len(shared)
+        else:
+            assert value is None
+            assert result.n_defined["all_common"][metric] == 0
+        assert result.n_perturbations["all_common"] == result.n_perturbations["all"]
+    no_change = [r for r in common if r.predictor == "no_change"][0]
+    assert no_change.metrics["all_common"]["mse"] is not None
+    missing = results[0].model_copy(update={"per_perturbation_path": None})
+    assert "all_common" not in runner.add_common_subgroup([missing])[0].metrics
+
+
+def test_cell_eval_artifacts_are_pruned(
+    synthetic_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only results.csv/agg_results.csv survive unless artifacts are kept."""
+
+    def fake_cell_eval(
+        adata_pred: ad.AnnData, adata_real: ad.AnnData, outdir: Path, **kwargs: object
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        outdir.mkdir(parents=True, exist_ok=True)
+        for name in ("results.csv", "agg_results.csv", "pred_de.csv", "real_de.csv"):
+            (outdir / name).write_text("x\n")
+        agg = pd.DataFrame({"statistic": ["mean"], "overlap_at_N": [0.5]})
+        return pd.DataFrame(), agg
+
+    monkeypatch.setattr(runner, "run_cell_eval", fake_cell_eval)
+    spec = PredictorSpec(name="additive")
+    for keep in (False, True):
+        config = synthetic_config.model_copy(
+            update={"run_cell_eval": True, "keep_celleval_artifacts": keep}
+        )
+        prepared = runner.prepare(config)
+        result = runner.run_predictor(config, prepared, spec, 0, run_id=f"r{keep}")
+        assert result.cell_eval == {"overlap_at_N": 0.5}
+        outdir = (
+            config.output_dir
+            / "synthetic"
+            / f"r{keep}"
+            / "additive"
+            / "seed0_split1_cell_eval"
+        )
+        names = {p.name for p in outdir.iterdir()}
+        expected = {"results.csv", "agg_results.csv"}
+        assert names == (
+            expected | {"pred_de.csv", "real_de.csv"} if keep else expected
+        )
+    assert runner.prune_cell_eval_dir(synthetic_config.output_dir / "missing") == 0
+
+
+def test_gears_compat_excludes_perturbations(
+    synthetic_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Excluded perturbations are dropped from cells, split.json and targets."""
+    from sc_fm_bench.tasks.split_gears import GearsCompat
+
+    compat = GearsCompat(excluded_genes=frozenset({"TG00"}))
+    monkeypatch.setitem(runner.GEARS_COMPAT, "synthetic", compat)
+    prepared = runner.prepare(synthetic_config)
+    directory = runner.prepared_dir(synthetic_config, 1)
+    assert directory.name.endswith("_gearscompat")
+    excluded = prepared.split.excluded
+    assert excluded and all("TG00" in label.split("+") for label in excluded)
+    labels = set(prepared.adata.obs["perturbation"].astype(str))
+    assert not labels & set(excluded)
+    payload = json.loads((directory / runner.SPLIT_JSON).read_text())
+    assert payload["excluded"] == excluded
+    cached = runner.prepare(synthetic_config)
+    assert cached.split.excluded == excluded
+    off = synthetic_config.model_copy(
+        update={
+            "split": synthetic_config.split.model_copy(update={"gears_compat": False})
+        }
+    )
+    assert runner.gears_compat_for(off) is None
+    assert not runner.prepared_dir(off, 1).name.endswith("_gearscompat")

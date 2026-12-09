@@ -1,21 +1,27 @@
 # Norman et al. 2019 (scPerturb v1.4), GEARS simulation split, linear/mean baselines.
 schema_version: "2"
 dataset: norman2019
+# Each run seed is also the GEARS split seed (GEARS seeds 1, 2, 3), so the
+# intervals reflect split variability. GEARS reports seeds 1-5; see PROTOCOL.md.
 split:
   type: gears_simulation
   seed: 1
   train_gene_set_size: 0.75
   combo_seen2_train_frac: 0.75
-  vary_with_seed: false
+  vary_with_seed: true
+  # Rename RHOXF2 -> RHOXF2BB and drop IER5L/KIAA1804/RHOXF2BB conditions, as
+  # GEARS does, so the split equals GEARS' own (docs/DATASETS.md).
+  gears_compat: true
 predictors:
   - no_change
   - train_mean
   - additive
-  # Three Norman targets (C19orf26, C3orf72, KIAA1804) are absent from var under
-  # these symbols; they get the control (zero) embedding instead of an error.
+  # Two Norman targets (C19orf26, C3orf72) are absent from var under these
+  # symbols (KIAA1804 is excluded by gears_compat); they get the control (zero)
+  # embedding instead of an error.
   - name: linear
     kwargs: {on_missing_gene: control}
-seeds: [0, 1, 2]
+seeds: [1, 2, 3]
 fit_on: train_val
 n_hvg: 5000
 n_top_de: 20

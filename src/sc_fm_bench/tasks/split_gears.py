@@ -38,6 +38,7 @@ GEARS_SEPARATOR = "+"
 SUBGROUPS = ("combo_seen0", "combo_seen1", "combo_seen2", "unseen_single")
 VAL_GENE_SET_SIZE = 0.9
 VAL_COMBO_SEEN2_TRAIN_FRAC = 0.9
+EXCLUDED = "excluded"
 
 
 def to_gears_label(label: str, orientation: Sequence[str] | None = None) -> str:
@@ -258,6 +259,44 @@ def gears_simulation_split(
 
 
 @dataclass(frozen=True)
+class GearsCompat:
+    """Label adjustments that make a dataset's conditions match GEARS' own.
+
+    GEARS (``PertData.load``, default ``default_pert_graph=True``) drops every
+    condition whose genes are not in its gene-ontology perturbation graph
+    (``gene2go_all.pkl`` restricted to ``essential_all_data_pert_genes.pkl``)
+    *before* splitting. Because the split samples from the set of perturbed
+    genes, keeping those conditions changes every assignment.
+
+    Parameters
+    ----------
+    aliases
+        Source symbol -> GEARS symbol (applied before any other check).
+    excluded_genes
+        GEARS symbols absent from the GEARS perturbation graph; conditions
+        containing any of them are excluded from the split.
+    reference
+        Where the values were derived from.
+    """
+
+    aliases: Mapping[str, str] = field(default_factory=dict)
+    excluded_genes: frozenset[str] = frozenset()
+    reference: str = ""
+
+
+GEARS_COMPAT: dict[str, GearsCompat] = {
+    # Derived in docs/DATASETS.md ("Split fidelity vs GEARS") from GEARS'
+    # Norman data (Harvard Dataverse file 6154020, perturb_processed.h5ad)
+    # and its GO graph files (6153417, 6934320), GEARS 0.1.2.
+    "norman2019": GearsCompat(
+        aliases={"RHOXF2": "RHOXF2BB"},
+        excluded_genes=frozenset({"IER5L", "KIAA1804", "RHOXF2BB"}),
+        reference="GEARS 0.1.2 PertData('norman'), Dataverse 6154020",
+    ),
+}
+
+
+@dataclass(frozen=True)
 class PerturbationSplit:
     """GEARS simulation split expressed in package labels.
 
@@ -273,6 +312,9 @@ class PerturbationSplit:
         Mapping from each test perturbation to its subgroup.
     val_subgroup
         Mapping from each validation perturbation to its subgroup.
+    excluded
+        Perturbations left out of the split (see :class:`GearsCompat`); they
+        are neither trained on nor evaluated.
     """
 
     train: list[str]
@@ -280,9 +322,10 @@ class PerturbationSplit:
     test: list[str]
     test_subgroup: dict[str, str]
     val_subgroup: dict[str, str]
+    excluded: list[str] = field(default_factory=list)
 
     def assignment(self) -> dict[str, str]:
-        """Return ``label -> {"train", "val", "test"}``.
+        """Return ``label -> {"train", "val", "test", "excluded"}``.
 
         Returns
         -------
@@ -292,15 +335,21 @@ class PerturbationSplit:
         out = {label: "train" for label in self.train}
         out.update({label: "val" for label in self.val})
         out.update({label: "test" for label in self.test})
+        out.update({label: EXCLUDED for label in self.excluded})
         return out
 
 
-def _invert(groups: Mapping[str, Sequence[str]]) -> dict[str, str]:
-    return {
-        from_gears_label(label): name
-        for name, labels in groups.items()
-        for label in labels
-    }
+def _gears_condition(
+    label: str, orientation: Sequence[str] | None, aliases: Mapping[str, str]
+) -> str:
+    if label == CONTROL_LABEL:
+        return GEARS_CONTROL
+    # Without a source orientation, combos use the sorted GEARS symbols.
+    genes = sorted(aliases.get(gene, gene) for gene in label.split("+"))
+    ordered = None
+    if orientation is not None:
+        ordered = [aliases.get(gene, gene) for gene in orientation]
+    return to_gears_label("+".join(genes), ordered)
 
 
 def simulation_split(
@@ -309,6 +358,7 @@ def simulation_split(
     train_gene_set_size: float = 0.75,
     combo_seen2_train_frac: float = 0.75,
     orientation: Mapping[str, Sequence[str]] | None = None,
+    compat: GearsCompat | None = None,
 ) -> PerturbationSplit:
     """GEARS simulation split on package-convention labels.
 
@@ -326,6 +376,10 @@ def simulation_split(
         Optional source gene order per combo label. GEARS samples seen-2
         training combos from the *sorted strings* of its own labels, so the
         orientation used by the GEARS data files matters for exact replication.
+    compat
+        Optional symbol aliases and GEARS graph exclusions; with the
+        dataset's entry in :data:`GEARS_COMPAT` the split equals GEARS' split
+        of its own copy of the data.
 
     Returns
     -------
@@ -333,17 +387,33 @@ def simulation_split(
         Split in package labels.
     """
     orientation = orientation or {}
+    compat = compat or GearsCompat()
     unique = list(dict.fromkeys(str(label) for label in labels))
-    gears = [to_gears_label(label, orientation.get(label)) for label in unique]
+    to_label: dict[str, str] = {GEARS_CONTROL: CONTROL_LABEL}
+    excluded: list[str] = []
+    for label in unique:
+        condition = _gears_condition(label, orientation.get(label), compat.aliases)
+        genes = set(condition.split(GEARS_SEPARATOR)) - {GEARS_CONTROL}
+        if genes & compat.excluded_genes:
+            excluded.append(label)
+            continue
+        if to_label.get(condition, label) != label:
+            raise ValueError(f"Labels {to_label[condition]!r} and {label!r} collide")
+        to_label[condition] = label
     split = gears_simulation_split(
-        gears, seed, train_gene_set_size, combo_seen2_train_frac
+        list(to_label), seed, train_gene_set_size, combo_seen2_train_frac
     )
+
+    def invert(groups: Mapping[str, Sequence[str]]) -> dict[str, str]:
+        return {to_label[x]: name for name, xs in groups.items() for x in xs}
+
     result = PerturbationSplit(
-        train=sorted(from_gears_label(x) for x in split.train),
-        val=sorted(from_gears_label(x) for x in split.val),
-        test=sorted(from_gears_label(x) for x in split.test),
-        test_subgroup=_invert(split.test_subgroup),
-        val_subgroup=_invert(split.val_subgroup),
+        train=sorted(to_label[x] for x in split.train),
+        val=sorted(to_label[x] for x in split.val),
+        test=sorted(to_label[x] for x in split.test),
+        test_subgroup=invert(split.test_subgroup),
+        val_subgroup=invert(split.val_subgroup),
+        excluded=sorted(excluded),
     )
     assert_disjoint_groups(result.train, result.test)
     assert_disjoint_groups(result.train, result.val)

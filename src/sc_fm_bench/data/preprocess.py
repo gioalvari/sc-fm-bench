@@ -16,15 +16,59 @@ logger = get_logger(__name__)
 
 TARGET_SUM = 1e4
 N_MEAN_BINS = 20
+CHUNK_NNZ = 1 << 24
+CHUNK_GENES = 512
 
 Matrix: TypeAlias = np.ndarray | sp.spmatrix | sp.sparray
 
 
-def normalize_log1p(counts: Matrix, target_sum: float = TARGET_SUM) -> sp.csr_matrix:
+def _row_scale(totals: np.ndarray, target_sum: float) -> np.ndarray:
+    scale = np.zeros(totals.shape, dtype=np.float64)
+    nonzero = totals > 0
+    scale[nonzero] = target_sum / totals[nonzero]
+    return scale
+
+
+def _log1p_scaled(values: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    # Same arithmetic as normalize_log1p: float64 scaling, float32 log1p.
+    return np.log1p((values * scale).astype(np.float32))
+
+
+def library_sizes(counts: Matrix) -> np.ndarray:
+    """Return total counts per cell without copying the matrix.
+
+    Parameters
+    ----------
+    counts
+        Raw count matrix, cells x genes.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``float64`` row sums. Sparse float32 input is summed with a float32
+        mat-vec, which is exact for integer totals below 2**24.
+    """
+    if sp.issparse(counts):
+        ones = np.ones(counts.shape[1], dtype=counts.dtype)
+        return np.asarray(counts @ ones, dtype=np.float64).ravel()
+    return np.asarray(counts, dtype=np.float64).sum(axis=1)
+
+
+def normalize_log1p(
+    counts: Matrix,
+    target_sum: float = TARGET_SUM,
+    totals: np.ndarray | None = None,
+) -> sp.csr_matrix | sp.csc_matrix:
     """Library-size normalise to ``target_sum`` and apply ``log1p``.
 
     Equivalent to ``scanpy.pp.normalize_total(target_sum=1e4)`` followed by
     ``scanpy.pp.log1p``. Cells with zero total counts stay all-zero.
+
+    The matrix is processed in chunks: for ``float32`` CSR/CSC input the
+    result *shares* ``indices``/``indptr`` with ``counts`` and only a new
+    ``data`` array is allocated (CSC input, the scPerturb on-disk format,
+    stays CSC). Arithmetic: ``float64`` scaling, cast to ``float32``, then
+    ``log1p`` in ``float32``.
 
     Parameters
     ----------
@@ -32,37 +76,112 @@ def normalize_log1p(counts: Matrix, target_sum: float = TARGET_SUM) -> sp.csr_ma
         Raw count matrix, cells x genes (dense or sparse).
     target_sum
         Total counts per cell after scaling.
+    totals
+        Library size per cell; defaults to the row sums of ``counts``. Pass
+        the totals over *all* genes when ``counts`` is a gene subset.
 
     Returns
     -------
-    scipy.sparse.csr_matrix
-        ``float32`` log-normalised expression.
+    scipy.sparse.csr_matrix or scipy.sparse.csc_matrix
+        ``float32`` log-normalised expression (CSC only for float32 CSC input).
     """
+    if (
+        isinstance(counts, sp.csc_matrix | sp.csc_array)
+        and counts.dtype == np.float32
+        and counts.has_canonical_format
+    ):
+        csc = sp.csc_matrix(counts, copy=False)
+        if totals is None:
+            totals = library_sizes(csc)
+        scale = _row_scale(np.asarray(totals, dtype=np.float64), target_sum)
+        data = np.empty_like(csc.data)
+        for start in range(0, data.size, CHUNK_NNZ):
+            stop = min(start + CHUNK_NNZ, data.size)
+            rows = csc.indices[start:stop]
+            data[start:stop] = _log1p_scaled(csc.data[start:stop], scale[rows])
+        return sp.csc_matrix(
+            (data, csc.indices, csc.indptr), shape=csc.shape, copy=False
+        )
     matrix = sp.csr_matrix(counts, dtype=np.float32)
-    totals = np.asarray(matrix.sum(axis=1)).ravel()
-    scale = np.zeros_like(totals, dtype=np.float64)
-    nonzero = totals > 0
-    scale[nonzero] = target_sum / totals[nonzero]
-    normalized = sp.csr_matrix(sp.diags(scale) @ matrix, dtype=np.float32)
-    np.log1p(normalized.data, out=normalized.data)
-    return normalized
+    if totals is None:
+        totals = library_sizes(matrix)
+    scale = _row_scale(np.asarray(totals, dtype=np.float64), target_sum)
+    # Row blocks: a new float32 ``data`` array only; index arrays are shared.
+    data = np.empty_like(matrix.data)
+    rows_per_block = max(1, CHUNK_NNZ // max(1, matrix.shape[1]))
+    for first in range(0, matrix.shape[0], rows_per_block):
+        last = min(first + rows_per_block, matrix.shape[0])
+        start, stop = matrix.indptr[first], matrix.indptr[last]
+        row_ids = np.repeat(
+            np.arange(first, last), np.diff(matrix.indptr[first : last + 1])
+        )
+        data[start:stop] = _log1p_scaled(matrix.data[start:stop], scale[row_ids])
+    return sp.csr_matrix(
+        (data, matrix.indices, matrix.indptr), shape=matrix.shape, copy=False
+    )
 
 
-def _column_mean_var(matrix: Matrix) -> tuple[np.ndarray, np.ndarray]:
+def _column_mean_var(
+    matrix: Matrix,
+    row_mask: np.ndarray | None = None,
+    row_scale: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     if sp.issparse(matrix):
-        csr = sp.csr_matrix(matrix, dtype=np.float64)
-        mean = np.asarray(csr.mean(axis=0)).ravel()
-        mean_sq = np.asarray(csr.multiply(csr).mean(axis=0)).ravel()
-    else:
-        dense = np.asarray(matrix, dtype=np.float64)
-        mean = dense.mean(axis=0)
-        mean_sq = (dense**2).mean(axis=0)
-    n = matrix.shape[0]
+        return _sparse_column_mean_var(matrix, row_mask, row_scale)
+    dense = np.asarray(matrix, dtype=np.float64)
+    if row_scale is not None:
+        dense = _log1p_scaled(dense, row_scale[:, None]).astype(np.float64)
+    if row_mask is not None:
+        dense = dense[row_mask]
+    mean = dense.mean(axis=0)
+    mean_sq = (dense**2).mean(axis=0)
+    n = dense.shape[0]
     var = (mean_sq - mean**2) * (n / max(n - 1, 1))
     return mean, np.clip(var, 0.0, None)
 
 
-def dispersion_scores(matrix: Matrix, n_bins: int = N_MEAN_BINS) -> np.ndarray:
+def _sparse_column_mean_var(
+    matrix: sp.spmatrix | sp.sparray,
+    row_mask: np.ndarray | None,
+    row_scale: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    # Column blocks keep the float64 working copy small (no full-matrix
+    # float64 or row-subset copy). With ``row_scale`` the block holds raw
+    # counts and is log-normalised on the fly.
+    csc = sp.csc_matrix(matrix, copy=False)
+    rows = None if row_mask is None else np.flatnonzero(row_mask)
+    n = csc.shape[0] if rows is None else rows.size
+    scale = None
+    if row_scale is not None:
+        scale = row_scale if rows is None else row_scale[rows]
+    n_genes = csc.shape[1]
+    total = np.zeros(n_genes)
+    total_sq = np.zeros(n_genes)
+    for start in range(0, n_genes, CHUNK_GENES):
+        stop = min(start + CHUNK_GENES, n_genes)
+        block = csc[:, start:stop]
+        if rows is not None:
+            block = block[rows]
+        block = sp.csc_matrix(block, dtype=np.float64)
+        if scale is not None:
+            block.data = _log1p_scaled(block.data, scale[block.indices]).astype(
+                np.float64
+            )
+        total[start:stop] = np.asarray(block.sum(axis=0)).ravel()
+        block.data **= 2
+        total_sq[start:stop] = np.asarray(block.sum(axis=0)).ravel()
+    mean = total / max(n, 1)
+    mean_sq = total_sq / max(n, 1)
+    var = (mean_sq - mean**2) * (n / max(n - 1, 1))
+    return mean, np.clip(var, 0.0, None)
+
+
+def dispersion_scores(
+    matrix: Matrix,
+    n_bins: int = N_MEAN_BINS,
+    row_mask: np.ndarray | None = None,
+    counts_totals: np.ndarray | None = None,
+) -> np.ndarray:
     """Return mean-binned, z-scored log dispersions per gene.
 
     A simplified Seurat-v1 style criterion computed directly on log-normalised
@@ -77,13 +196,23 @@ def dispersion_scores(matrix: Matrix, n_bins: int = N_MEAN_BINS) -> np.ndarray:
         Log-normalised expression, cells x genes.
     n_bins
         Number of mean-expression bins.
+    row_mask
+        Optional boolean mask of the cells to use (avoids copying a row
+        subset of a large sparse matrix).
+    counts_totals
+        When given, ``matrix`` holds raw counts and is log-normalised on the
+        fly (as :func:`normalize_log1p`) with these per-cell library sizes,
+        so the full log-normalised matrix is never materialised.
 
     Returns
     -------
     numpy.ndarray
         One score per gene; larger means more variable.
     """
-    mean, var = _column_mean_var(matrix)
+    row_scale = None
+    if counts_totals is not None:
+        row_scale = _row_scale(np.asarray(counts_totals, dtype=np.float64), TARGET_SUM)
+    mean, var = _column_mean_var(matrix, row_mask, row_scale)
     scores = np.full(mean.shape, -np.inf)
     expressed = mean > 0
     if not expressed.any():
@@ -106,6 +235,8 @@ def select_hvgs(
     genes: Sequence[str],
     n_top: int,
     force_include: Iterable[str] = (),
+    row_mask: np.ndarray | None = None,
+    counts_totals: np.ndarray | None = None,
 ) -> list[str]:
     """Select highly variable genes, always keeping ``force_include`` genes.
 
@@ -124,6 +255,11 @@ def select_hvgs(
         ``n_top`` genes are forced.
     force_include
         Genes to keep regardless of variability (e.g. perturbation targets).
+    row_mask
+        Optional boolean mask selecting the (training) cells of ``matrix``.
+    counts_totals
+        Per-cell library sizes when ``matrix`` holds raw counts (see
+        :func:`dispersion_scores`).
 
     Returns
     -------
@@ -132,7 +268,7 @@ def select_hvgs(
     """
     gene_index = pd.Index(genes)
     forced = gene_index.isin(list(force_include))
-    scores = dispersion_scores(matrix)
+    scores = dispersion_scores(matrix, row_mask=row_mask, counts_totals=counts_totals)
     scores[forced] = np.inf
     n_keep = max(n_top, int(forced.sum()))
     order = np.argsort(-scores, kind="stable")[:n_keep]

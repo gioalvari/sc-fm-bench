@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 
 from sc_fm_bench.tasks.split_gears import (
+    EXCLUDED,
+    GEARS_COMPAT,
     SUBGROUPS,
+    GearsCompat,
     from_gears_label,
     gears_simulation_split,
     simulation_split,
@@ -198,3 +201,48 @@ def test_group_leakage_raises() -> None:
     """Directly supplied overlapping groups are rejected."""
     with pytest.raises(ValueError, match="leakage"):
         assert_disjoint_groups(["a"], ["a"])
+
+
+def _rename(label: str, aliases: dict[str, str]) -> str:
+    if label == "control":
+        return label
+    return "+".join(sorted(aliases.get(gene, gene) for gene in label.split("+")))
+
+
+def test_compat_aliases_and_exclusions_match_renamed_split() -> None:
+    """Aliases and exclusions equal splitting pre-renamed, pre-filtered labels."""
+    labels = synthetic_labels(n_genes=24, n_combos=80)
+    aliases = {"G05": "Z05", "G07": "A07"}
+    compat = GearsCompat(aliases=aliases, excluded_genes=frozenset({"G03"}))
+    split = simulation_split(labels, seed=2, compat=compat)
+    dropped = [label for label in labels if "G03" in label.split("+")]
+    assert split.excluded == sorted(dropped)
+    assert {split.assignment()[label] for label in dropped} == {EXCLUDED}
+    renamed = {label: _rename(label, aliases) for label in labels}
+    kept = [renamed[label] for label in labels if label not in dropped]
+    reference = simulation_split(kept, seed=2)
+    back = {v: k for k, v in renamed.items()}
+    assert sorted(back[x] for x in reference.test) == split.test
+    assert sorted(back[x] for x in reference.val) == split.val
+    assert {back[k]: v for k, v in reference.test_subgroup.items()} == (
+        split.test_subgroup
+    )
+    plain = simulation_split([x for x in labels if x not in dropped], seed=2)
+    assert plain.excluded == []
+
+
+def test_compat_rejects_colliding_aliases() -> None:
+    """Two labels that alias to the same GEARS condition are an error."""
+    compat = GearsCompat(aliases={"A": "B"})
+    with pytest.raises(ValueError, match="collide"):
+        simulation_split(["control", "A", "B", "C", "A+C"], compat=compat)
+
+
+def test_norman_compat_entry() -> None:
+    """Norman uses GEARS' RHOXF2BB symbol and drops genes outside its graph."""
+    norman = GEARS_COMPAT["norman2019"]
+    assert norman.aliases == {"RHOXF2": "RHOXF2BB"}
+    assert norman.excluded_genes == {"IER5L", "KIAA1804", "RHOXF2BB"}
+    labels = ["control", "RHOXF2", "RHOXF2+SET", "SET", "IER5L+LYL1", "LYL1"]
+    split = simulation_split(labels, compat=norman)
+    assert split.excluded == ["IER5L+LYL1", "RHOXF2", "RHOXF2+SET"]
