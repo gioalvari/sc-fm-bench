@@ -79,7 +79,8 @@ Foundation models run in separate environments (their Python/PyTorch
 requirements differ from this package's) and communicate through files:
 
 1. `scfmbench prepare --config <yaml>` writes `prepared.h5ad` (cells, selected
-   genes, split and subgroup columns) and `split.json`.
+   genes, split and subgroup columns) and `split.json`
+   (`scfmbench export-split --seed <s> --out <dir>` does it for one seed).
 2. The model is fine-tuned on the train (and optionally val) cells and writes
    cell-level predictions for every test perturbation to an `.h5ad`, plus a
    compute JSON (GPU-hours, parameters, fine-tuning budget).
@@ -87,7 +88,10 @@ requirements differ from this package's) and communicate through files:
    --name <model>` scores them with the same code as the baselines.
 
 The full contract is in
-[docs/PREDICTION_CONTRACT.md](docs/PREDICTION_CONTRACT.md).
+[docs/PREDICTION_CONTRACT.md](docs/PREDICTION_CONTRACT.md). `scfmbench report
+<baseline run dir> <model results dirs...>` puts external models next to the
+baselines. [models/gears](models/gears/README.md) is the first such runner
+(GEARS, its own uv environment).
 
 ## Limitations
 

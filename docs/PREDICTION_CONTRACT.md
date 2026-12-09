@@ -6,6 +6,11 @@ the core package only through files.
 
 ## 1. Inputs written by `scfmbench prepare --config <yaml>`
 
+`scfmbench export-split --config <yaml> --seed <run seed> --out <dir>` writes
+the same two files for one run seed (split seed per `split.vary_with_seed`)
+into `<dir>`, for runners that handle one split at a time (e.g.
+`models/gears`).
+
 Directory:
 `<prepared_dir>/<dataset>/gears_simulation_seed<S>_genes<f>_combo<g>_hvg<N>[_gearscompat]/`
 (suffix `_gearscompat` when GEARS label compatibility applies, see
@@ -58,6 +63,7 @@ train + val). `test` cells must not be read before predictions are final.
   "model_revision": "<weights id or checksum>",
   "seed": 0,
   "gpu_hours": 3.2,
+  "cpu_hours": 0.4,
   "n_parameters": 51000000,
   "finetune_budget": {"epochs": 15, "train_cells": 60000, "gpu": "A100-40GB"},
   "device": "cuda:A100-40GB",
@@ -65,6 +71,7 @@ train + val). `test` cells must not be read before predictions are final.
   "predict_seconds": 120,
   "peak_memory_mb": 30000,
   "cell_level_model": true,
+  "package_versions": {"torch": "2.5.1"},
   "notes": ["anything reviewers should know"]
 }
 ```
@@ -76,6 +83,10 @@ pre-training. Values are reported as given; they are not verified.
 `cell_level_model` (default `true`) states that the model generated the
 predicted cells; set it to `false` when cells were synthesised from a mean
 prediction (e.g. with `synthesize_cells`). It is copied to the result.
+`cpu_hours` (process CPU time) and `package_versions` (the model
+environment) are stored as `compute.cpu_hours` and
+`compute.model_package_versions`; `compute.package_versions` always describes
+the scoring environment.
 
 ## 4. Scoring
 
@@ -87,6 +98,16 @@ scfmbench evaluate --config configs/norman2019-baselines.yaml \
 
 Predictions are averaged per perturbation and scored with exactly the same
 code as the in-package baselines.
+
+**Mean-only models.** A model that predicts only means (and synthesises
+cells, `cell_level_model: false`) should also pass `--means <parquet>`
+(index = perturbation labels, columns = genes, every test perturbation and
+prepared gene). Delta, Systema and DE-recovery metrics are then computed on
+these means, exactly as for the in-package baselines, and the cells are used
+for cell-eval only. Without it they are computed on the mean of the
+synthesised cells, which clipping at zero moves away from the predicted mean
+for lowly expressed genes (on Norman with GEARS: about -0.03 Pearson delta).
+The result records `compute.extra.scored_on`.
 
 **DE metrics.** The primary DE metric for every model is DE recovery at
 matched size: the real DE genes of each test perturbation (FDR < 0.05, pdex
@@ -102,4 +123,6 @@ predictors `report` shows them as `n/c`. Results go to
 `<output_dir>/<dataset>/<run id>/<name>/seed<seed>_split<split_seed>.json`
 (run id = UTC timestamp + config hash) plus a per-perturbation parquet file
 and, if enabled, cell-eval's `results.csv`/`agg_results.csv`
-(`--keep-celleval-artifacts` keeps its DE tables too).
+(`--keep-celleval-artifacts` keeps its DE tables too). Each `evaluate` call
+gets its own run id; `scfmbench report <baseline run dir> <model dirs...>`
+combines them (newest run per predictor, seed and split).

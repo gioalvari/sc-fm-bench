@@ -16,6 +16,7 @@ from sc_fm_bench.runner import (
     HEADLINE_METRICS,
     add_common_subgroup,
     evaluate_external,
+    export_split,
     format_table,
     latest_results,
     load_raw,
@@ -77,6 +78,16 @@ def prepare_command(
         typer.echo(str(directory))
 
 
+@app.command("export-split")
+def export_split_command(
+    config: Path = typer.Option(..., exists=True, dir_okay=False),
+    seed: int = typer.Option(..., help="Run seed (selects the split seed)"),
+    out: Path = typer.Option(..., file_okay=False, help="Output directory"),
+) -> None:
+    """Write prepared.h5ad and split.json of one run seed for an external model."""
+    typer.echo(str(export_split(load_config(config), seed, out)))
+
+
 CELL_EVAL_TABLE_NOTE = (
     "cell-eval (subgroup all). n/c: derived from the predicted cells' DE, "
     "not comparable for mean-only predictors (synthetic cells); use "
@@ -132,6 +143,13 @@ def evaluate(
     predictions: Path = typer.Option(..., exists=True, dir_okay=False),
     compute: Path = typer.Option(..., exists=True, dir_okay=False),
     name: str = typer.Option(..., help="Model name used in the results directory"),
+    means: Path | None = typer.Option(
+        None,
+        exists=True,
+        dir_okay=False,
+        help="Parquet of predicted means (mean-only models, cell_level_model "
+        "false): pseudobulk metrics use these, as for the baselines",
+    ),
     keep_celleval_artifacts: bool = typer.Option(
         False, "--keep-celleval-artifacts", help=KEEP_CELLEVAL_HELP
     ),
@@ -141,7 +159,12 @@ def evaluate(
     if keep_celleval_artifacts:
         specification.keep_celleval_artifacts = True
     result = evaluate_external(
-        specification, predictions, compute, name, config_path=str(config)
+        specification,
+        predictions,
+        compute,
+        name,
+        config_path=str(config),
+        means=means,
     )
     typer.echo(
         _tables([result], list(HEADLINE_METRICS), list(CELL_EVAL_REPORT_METRICS))
@@ -150,7 +173,13 @@ def evaluate(
 
 @app.command()
 def report(
-    results_dir: Path = typer.Argument(..., exists=True, file_okay=False),
+    results_dirs: list[Path] = typer.Argument(
+        ...,
+        exists=True,
+        file_okay=False,
+        help="Result directories, searched recursively (e.g. a baseline run "
+        "and external-model runs)",
+    ),
     metric: list[str] = typer.Option(
         list(HEADLINE_METRICS), help="Metrics to show (repeatable)"
     ),
@@ -167,12 +196,15 @@ def report(
 ) -> None:
     """Summarise result artifacts: mean and 95% bootstrap CI across seeds.
 
-    Only the newest run per (predictor, seed, split) is used, and an
+    Several directories can be given (e.g. a baseline run and external-model
+    runs). Only the newest run per (predictor, seed, split) is used, so a
+    result found twice is counted once, and an
     ``all_common`` row compares predictors on a shared perturbation set.
     cell-eval metrics derived from predicted-cell DE are shown as ``n/c`` for
     mean-only predictors (``cell_level_model`` false).
     """
-    results = add_common_subgroup(latest_results(load_results(results_dir)))
+    loaded = [r for directory in results_dirs for r in load_results(directory)]
+    results = add_common_subgroup(latest_results(loaded))
     typer.echo(
         _tables(
             results,

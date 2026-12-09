@@ -449,3 +449,54 @@ def test_defined_counts_sum_over_seeds_with_varying_splits() -> None:
     assert "(22/22)" in runner.format_table(full, show_defined=True)
     partial = runner.summarize([result(1, 10, 9), result(2, 12, 12)], ["m"], 10)
     assert "(21/22)" in runner.format_table(partial)
+
+
+def test_evaluate_external_scores_predicted_means(
+    synthetic_config: BenchmarkConfig, tmp_path: Path
+) -> None:
+    """Mean-only models are scored on their means, like the baselines."""
+    from sc_fm_bench.models.cells import synthesize_cells
+
+    prepared = runner.prepare(synthetic_config)
+    shift = np.linspace(-0.5, 0.5, len(prepared.genes))
+    means = prepared.test_truth.loc[prepared.test_labels, prepared.genes] + shift
+    means_path = tmp_path / "means.parquet"
+    means.to_parquet(means_path)
+    cells = synthesize_cells(
+        means,
+        runner._control_cells(prepared),
+        prepared.control_mean,
+        5,
+        np.random.default_rng(0),
+    )
+    predictions = tmp_path / "pred.h5ad"
+    cells.write_h5ad(predictions)
+    sidecar = tmp_path / "compute.json"
+    sidecar.write_text(json.dumps({"seed": 0, "cell_level_model": False}))
+    result = runner.evaluate_external(
+        synthetic_config, predictions, sidecar, "mean_model", means=means_path
+    )
+    expected = runner.score_predictions(prepared, means)
+    assert result.metrics["all"]["mse"] == pytest.approx(expected["mse"].mean())
+    assert result.compute.extra["scored_on"] == "predicted_means"
+    on_cells = runner.evaluate_external(synthetic_config, predictions, sidecar, "c")
+    assert on_cells.compute.extra["scored_on"] == "cell_pseudobulk"
+    assert on_cells.metrics["all"]["mse"] != pytest.approx(expected["mse"].mean())
+    cell_level = tmp_path / "cell_level.json"
+    cell_level.write_text(json.dumps({"seed": 0}))
+    with pytest.raises(ValueError, match="cell_level_model"):
+        runner.evaluate_external(
+            synthetic_config, predictions, cell_level, "x", means=means_path
+        )
+    bad = tmp_path / "bad.parquet"
+    means.iloc[:, :2].to_parquet(bad)
+    with pytest.raises(ValueError, match="genes"):
+        runner.load_predicted_means(bad, prepared)
+    means.iloc[:1].to_parquet(bad)
+    with pytest.raises(ValueError, match="test perturbations"):
+        runner.load_predicted_means(bad, prepared)
+    nonfinite = means.copy()
+    nonfinite.iloc[0, 0] = np.nan
+    nonfinite.to_parquet(bad)
+    with pytest.raises(ValueError, match="non-finite"):
+        runner.load_predicted_means(bad, prepared)

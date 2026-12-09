@@ -13,8 +13,10 @@ class ComputeRecord(BaseModel):
 
     For in-package baselines, timings and memory are measured by the runner.
     For external (foundation-model) predictions, ``gpu_hours``,
-    ``n_parameters`` and the fine-tuning budget come from the user-supplied
-    sidecar JSON and are reported as given.
+    ``cpu_hours``, ``n_parameters``, the fine-tuning budget and
+    ``model_package_versions`` (the model environment) come from the
+    user-supplied sidecar JSON and are reported as given;
+    ``package_versions`` is always the scoring environment.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -23,12 +25,14 @@ class ComputeRecord(BaseModel):
     peak_rss_mb: float | None = None
     device: str = "cpu"
     gpu_hours: float | None = None
+    cpu_hours: float | None = None
     n_parameters: int | None = None
     finetune_budget: dict[str, float | int | str | None] = Field(default_factory=dict)
     python_version: str
     platform: str
     git_commit: str | None = None
     package_versions: dict[str, str] = Field(default_factory=dict)
+    model_package_versions: dict[str, str] = Field(default_factory=dict)
     extra: dict[str, float | int | str | bool | None] = Field(default_factory=dict)
 
 

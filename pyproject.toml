@@ -41,6 +41,8 @@ packages = ["src/sc_fm_bench"]
 [tool.ruff]
 line-length = 88
 target-version = "py311"
+# Model runners under models/ are separate uv projects with their own config.
+extend-exclude = ["models"]
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "SIM", "UP"]

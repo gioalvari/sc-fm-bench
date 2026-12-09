@@ -110,6 +110,104 @@ def test_evaluate_command(tmp_path: Path) -> None:
     assert "| synthetic | oracle | all |" in result.output
 
 
+def test_export_split_and_combined_report(tmp_path: Path) -> None:
+    """External predictions from an exported split are reported with baselines."""
+    import anndata as ad
+    import pandas as pd
+
+    from sc_fm_bench.configs import load_config
+    from sc_fm_bench.runner import load_results
+
+    config = write_config(tmp_path)
+    exported = tmp_path / "export"
+    out = runner.invoke(
+        app,
+        [
+            "export-split",
+            "--config",
+            str(config),
+            "--seed",
+            "0",
+            "--out",
+            str(exported),
+        ],
+    )
+    assert out.exit_code == 0, out.output
+    split = json.loads((exported / "split.json").read_text())
+    cells = ad.read_h5ad(exported / "prepared.h5ad")
+    assert split["split_seed"] == 1 and list(cells.var_names) == split["genes"]
+    # Exporting again reuses the prepared cache.
+    again = runner.invoke(
+        app,
+        [
+            "export-split",
+            "--config",
+            str(config),
+            "--seed",
+            "0",
+            "--out",
+            str(exported),
+        ],
+    )
+    assert again.exit_code == 0
+    assert runner.invoke(app, ["run", "--config", str(config)]).exit_code == 0
+    external = tmp_path / "external.yaml"
+    external.write_text(
+        config.read_text().replace(str(tmp_path / "results"), str(tmp_path / "ext"))
+    )
+    labels = cells.obs["perturbation"].astype(str)
+    keep = labels.isin(split["test"]).to_numpy()
+    predictions = tmp_path / "pred.h5ad"
+    ad.AnnData(
+        X=cells[keep].X,
+        obs=pd.DataFrame({"perturbation": labels[keep].to_numpy()}),
+        var=pd.DataFrame(index=cells.var_names),
+    ).write_h5ad(predictions)
+    sidecar = tmp_path / "compute.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "seed": 0,
+                "cell_level_model": False,
+                "cpu_hours": 0.5,
+                "package_versions": {"torch": "0.0"},
+            }
+        )
+    )
+    evaluated = runner.invoke(
+        app,
+        [
+            "evaluate",
+            "--config",
+            str(external),
+            "--predictions",
+            str(predictions),
+            "--compute",
+            str(sidecar),
+            "--name",
+            "oracle",
+        ],
+    )
+    assert evaluated.exit_code == 0, evaluated.output
+    (result,) = load_results(tmp_path / "ext")
+    assert result.compute.cpu_hours == 0.5
+    assert result.compute.model_package_versions == {"torch": "0.0"}
+    assert not result.cell_level_model
+    assert load_config(external).output_dir == tmp_path / "ext"
+    results, ext = str(tmp_path / "results"), str(tmp_path / "ext")
+    report = runner.invoke(app, ["report", results, ext, results])
+    assert report.exit_code == 0, report.output
+    assert "| synthetic | oracle | all_common |" in report.output
+    oracle_all = [
+        line for line in report.output.splitlines() if "| oracle | all |" in line
+    ]
+    assert oracle_all and oracle_all[0].split("|")[5].strip() == "1"
+    linear_all = [
+        line for line in report.output.splitlines() if "| linear | all |" in line
+    ]
+    assert linear_all[0].split("|")[5].strip() == "3"
+
+
 def test_download_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """download delegates to the downloader and rejects unknown keys."""
     monkeypatch.setattr(cli, "download_dataset", lambda key: tmp_path / key)
