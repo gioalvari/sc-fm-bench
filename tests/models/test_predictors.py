@@ -190,6 +190,87 @@ def test_linear_matches_reference_formula() -> None:
     np.testing.assert_allclose(pred.loc["control"], center + control.to_numpy())
 
 
+def _r_reference_linear(
+    train: pd.DataFrame, control: pd.Series, pca_dim: int, ridge: float
+) -> dict[str, np.ndarray]:
+    """Literal transcription of run_linear_pretrained_model.R (training_data).
+
+    Follows the R script line by line: ``ctrl`` appended to the training set
+    (64-66), PCA of the genes x conditions ``X`` (96, 116), ``P`` columns named
+    by gene with a zero ``ctrl`` column (115-118, 134-136), ridge fit only on
+    conditions matched to a ``P`` column (137-151) and prediction for every
+    gene-named condition (154-160). PCA signs are flipped at random to check
+    that the prediction does not depend on them (irlba fixes no sign).
+    """
+    genes = list(control.index)
+    x = pd.concat([train, control.to_frame("ctrl").T]).T  # genes x conditions
+    change = x.sub(control, axis=0)
+    centered = x - x.mean(axis=0)
+    u, s, _ = np.linalg.svd(centered.to_numpy(), full_matrices=False)
+    signs = np.random.default_rng(7).choice([-1.0, 1.0], size=pca_dim)
+    scores = u[:, :pca_dim] * s[:pca_dim] * signs
+    gene_emb = pd.DataFrame(scores, index=genes)
+    pert_emb = gene_emb.T.copy()
+    pert_emb["ctrl"] = 0.0
+    matched = [c for c in pert_emb.columns if c in x.columns]
+    y = change[matched].to_numpy()
+    center = y.mean(axis=1)
+    a = gene_emb.to_numpy()
+    b = pert_emb[matched].to_numpy()
+    k = (
+        np.linalg.solve(a.T @ a + ridge * np.eye(pca_dim), a.T)
+        @ (y - center[:, None])
+        @ b.T
+        @ np.linalg.inv(b @ b.T + ridge * np.eye(pca_dim))
+    )
+    return {
+        name: a @ k @ pert_emb[name].to_numpy() + center + control.to_numpy()
+        for name in pert_emb.columns
+    }
+
+
+def test_linear_matches_literal_r_port_with_combos_in_training() -> None:
+    """Regression test of the R audit: combos and off-panel targets in training.
+
+    Combinations and an off-panel single enter the PCA but not the ridge fit, as
+    in the R source; training-row order and PCA signs do not matter.
+    """
+    train, _, control, held_out = low_rank_problem(seed=3)
+    rng = np.random.default_rng(4)
+    extra = pd.DataFrame(
+        control.to_numpy() + rng.normal(0.0, 0.5, size=(3, len(control))),
+        index=["G01+G02", "G03+G50", "OFFPANEL"],
+        columns=control.index,
+    )
+    training = pd.concat([train, extra]).sample(frac=1.0, random_state=0)
+    reference = _r_reference_linear(training, control, pca_dim=6, ridge=0.1)
+    model = LinearPredictor(n_components=6, ridge_penalty=0.1).fit(training, control)
+    labels = ["G00", "G44", *held_out, "control"]
+    pred = model.predict(labels)
+    for label in labels:
+        key = "ctrl" if label == "control" else label
+        np.testing.assert_allclose(pred.loc[label], reference[key], atol=1e-8)
+
+
+def test_linear_embedding_tracks_expression_level_like_r() -> None:
+    """PCA centres conditions, not genes, as prcomp does in the R source.
+
+    Highly expressed genes therefore get large embeddings (the cause of the
+    linear < train_mean gap on Norman unseen singles); per-gene centring would
+    be a deviation from the reference.
+    """
+    train, _, control, _ = low_rank_problem(seed=5)
+    shifted_control = control.copy()
+    shifted_control["G50"] += 8.0
+    shifted_train = train.copy()
+    shifted_train["G50"] += 8.0
+    model = LinearPredictor(n_components=5).fit(shifted_train, shifted_control)
+    assert model._gene_embedding is not None
+    norms = np.linalg.norm(model._gene_embedding, axis=1)
+    assert int(np.argmax(norms)) == 50
+    np.testing.assert_allclose(model._gene_embedding.sum(axis=0), 0.0, atol=1e-8)
+
+
 def test_linear_beats_no_change_on_low_rank_effects() -> None:
     """The linear model recovers unseen low-rank single effects."""
     train, truth, control, held_out = low_rank_problem()

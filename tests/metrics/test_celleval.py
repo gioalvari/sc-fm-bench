@@ -125,3 +125,121 @@ def test_run_cell_eval_real_backend(tmp_path: Path) -> None:
     )
     assert isinstance(results, pd.DataFrame) and not results.empty
     assert isinstance(agg, pd.DataFrame) and not agg.empty
+
+
+def _fake_de_module(calls: list[dict[str, Any]]) -> types.ModuleType:
+    """cell_eval stand-in that writes real_de.csv unless de_real is given."""
+
+    class FakeEvaluator:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append(kwargs)
+            if kwargs["de_real"] is None:
+                real = kwargs["adata_real"]
+                targets = sorted(set(real.obs["perturbation"]) - {"control"})
+                frame = pd.DataFrame(
+                    [(t, g, 0.5) for t in targets for g in real.var_names],
+                    columns=["target", "feature", "fdr"],
+                )
+                frame.to_csv(Path(kwargs["outdir"]) / "real_de.csv", index=False)
+
+        def compute(self, profile: str) -> tuple[Any, Any]:
+            return pd.DataFrame({"m": [1.0]}), pd.DataFrame({"a": [2]})
+
+    fake = types.ModuleType("cell_eval")
+    fake.MetricsEvaluator = FakeEvaluator  # type: ignore[attr-defined]
+    return fake
+
+
+def test_run_cell_eval_real_de_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real DE is computed once, then passed as de_real while it stays valid."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setitem(sys.modules, "cell_eval", _fake_de_module(calls))
+    cache = tmp_path / "cache" / "real_de.csv"
+    real = _adata(1)
+    run_cell_eval(_adata(0), real, tmp_path / "run1", real_de_cache=cache)
+    assert calls[-1]["de_real"] is None
+    assert cache.is_file() and (cache.parent / "real_de.csv.meta.json").is_file()
+    run_cell_eval(_adata(2), real, tmp_path / "run2", real_de_cache=cache)
+    assert calls[-1]["de_real"] == str(cache)
+    # Different real cells (one perturbation dropped) invalidate the cache.
+    subset = real[real.obs["perturbation"] != "B"].copy()
+    pred = _adata(0)
+    pred = pred[pred.obs["perturbation"] != "B"].copy()
+    run_cell_eval(pred, subset, tmp_path / "run3", real_de_cache=cache)
+    assert calls[-1]["de_real"] is None
+    # A corrupted sidecar or a table missing a gene also forces recomputation.
+    (cache.parent / "real_de.csv.meta.json").write_text("{not json", "utf-8")
+    run_cell_eval(pred, subset, tmp_path / "run4", real_de_cache=cache)
+    assert calls[-1]["de_real"] is None
+    table = pd.read_csv(cache)
+    table[table["feature"] != "g0"].to_csv(cache, index=False)
+    run_cell_eval(pred, subset, tmp_path / "run5", real_de_cache=cache)
+    assert calls[-1]["de_real"] is None
+    run_cell_eval(pred, subset, tmp_path / "run6", real_de_cache=cache)
+    assert calls[-1]["de_real"] == str(cache)
+    # Without caching the argument is never set.
+    run_cell_eval(pred, subset, tmp_path / "run7")
+    assert calls[-1]["de_real"] is None
+
+
+def test_run_cell_eval_densify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """densify=True hands dense float32 matrices with the same values to cell-eval."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setitem(sys.modules, "cell_eval", _fake_de_module(calls))
+    real = _adata(1)
+    real.X = sparse.csr_matrix(real.X)
+    run_cell_eval(_adata(0), real, tmp_path / "sparse")
+    assert sparse.issparse(calls[-1]["adata_real"].X)
+    run_cell_eval(_adata(0), real, tmp_path / "dense", densify=True)
+    passed = calls[-1]["adata_real"]
+    assert isinstance(passed.X, np.ndarray) and passed.X.dtype == np.float32
+    np.testing.assert_array_equal(passed.X, real.X.toarray())
+    assert passed.obs.equals(real.obs)
+
+
+def test_run_cell_eval_real_de_cache_without_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No cache is written when cell-eval produced no real_de.csv."""
+
+    class SilentEvaluator:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def compute(self, profile: str) -> tuple[Any, Any]:
+            return pd.DataFrame(), pd.DataFrame()
+
+    fake = types.ModuleType("cell_eval")
+    fake.MetricsEvaluator = SilentEvaluator  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cell_eval", fake)
+    cache = tmp_path / "real_de.csv"
+    run_cell_eval(_adata(0), _adata(1), tmp_path / "out", real_de_cache=cache)
+    assert not cache.exists()
+
+
+def test_run_cell_eval_real_de_cache_real_backend(tmp_path: Path) -> None:
+    """With cell-eval installed, cached and fresh real DE give equal results."""
+    pytest.importorskip("cell_eval")
+    cache = tmp_path / "real_de.csv"
+    pred, real = _adata(0, 30), _adata(1, 30)
+    fresh, _ = run_cell_eval(
+        pred,
+        real,
+        tmp_path / "a",
+        num_threads=1,
+        profile="minimal",
+        real_de_cache=cache,
+    )
+    cached, _ = run_cell_eval(
+        pred,
+        real,
+        tmp_path / "b",
+        num_threads=1,
+        profile="minimal",
+        real_de_cache=cache,
+    )
+    assert cache.is_file()
+    assert not (tmp_path / "b" / "real_de.csv").exists()
+    pd.testing.assert_frame_equal(fresh, cached)

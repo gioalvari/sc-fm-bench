@@ -1,6 +1,7 @@
 """Metrics for single-cell perturbation-effect prediction."""
 
 from sc_fm_bench.metrics.celleval import run_cell_eval
+from sc_fm_bench.metrics.de_recovery import de_recovery_at_matched_size, real_de_sets
 from sc_fm_bench.metrics.perturbation import per_perturbation_metrics, top_k_de_genes
 from sc_fm_bench.metrics.statistics import bootstrap_ci
 from sc_fm_bench.metrics.systema import (
@@ -12,9 +13,11 @@ from sc_fm_bench.metrics.systema import (
 __all__ = [
     "bootstrap_ci",
     "centroid_accuracy",
+    "de_recovery_at_matched_size",
     "pearson_delta_reference",
     "per_perturbation_metrics",
     "perturbed_centroid_reference",
+    "real_de_sets",
     "run_cell_eval",
     "top_k_de_genes",
 ]

@@ -14,6 +14,66 @@ Data convention (shared with the data-loading layer):
 
 Every predictor returns, for each requested perturbation, a predicted mean
 log-normalised expression profile over the training genes.
+
+Audit of :class:`LinearPredictor` against the R reference (Dec 2026)
+--------------------------------------------------------------------
+Reference: github.com/const-ae/linear_perturbation_prediction-Paper (paths
+below are relative to that repository).
+
+Question: on Norman 2019 (GEARS simulation split, seed 1, fit on train+val,
+5000 HVG, Pearson delta on all genes) ``linear`` scored 0.456 on unseen
+singles versus 0.576 for ``train_mean``. Is this a porting bug?
+
+Conclusion: no deviation in the port; the gap is a property of the reference
+model on Norman and is driven by a handful of perturbations.
+
+* Centring and baseline: the reference subtracts the control mean
+  (``benchmark/src/run_linear_pretrained_model.R:84,88``), centres ``Y`` per
+  gene by ``b = rowMeans(Y)`` including the zero ``ctrl`` column
+  (``:33-39,64-66,134-136``) and predicts ``G K p + b + baseline`` (``:160``).
+  Same here.
+* Gene embedding ``G``: ``prcomp_irlba`` of the genes x training-conditions
+  pseudobulk ``X`` (``:96``), so every training condition, combinations and
+  ``ctrl`` included, enters the PCA; ``prcomp`` centres conditions, not genes.
+  Same here (exact SVD instead of ``irlba``; signs cancel in ``G K P``).
+* Perturbation embedding ``P``: the transpose of the same PCA scores, indexed
+  by target gene (``:115-118``); only conditions whose label matches a gene
+  enter the ridge fit (``:137-149``), so combinations are dropped there.
+  Same here.
+* Ridge: ``K = (G'G + lambda I)^-1 G' Y P' (P P' + lambda I)^-1`` (``:45``),
+  ``pca_dim = 10``, ``ridge_penalty = 0.1`` (``:8-9``). Same here.
+* Normalisation: pseudobulks are ``rowMeans2`` of GEARS' log-normalised ``X``
+  (``glmGamPoi::pseudobulk``, ``:87``); this package uses the mean of
+  ``log1p(normalize_total(1e4))`` cells. No extra pseudocount in either.
+
+How the paper evaluates singles: Norman is *not* in the single-perturbation
+benchmark. It runs Adamson, Replogle K562 and RPE1 with GEARS simulation
+splits, seeds 1-2 (``benchmark/submission/run_perturbation_benchmark.R:8,100``,
+``benchmark/src/prepare_perturbation_data.py:116-120``) and fits on ``train``
+only (``run_linear_pretrained_model.R:91``). Norman (``norman_from_scfoundation``)
+is used only for double perturbations, where the linear model is not run
+(``run_perturbation_benchmark.R:56-75,92``). Pearson delta is
+``cor(pred - ctrl, obs - ctrl)`` on the 1000 genes most expressed in control,
+for test and val perturbations
+(``notebooks/single_perturbation_analysis.Rmd:137-143,183-190,244``). The
+published means (``source_data/single_perturbation_prediction.xlsx``, Panel A)
+put LM and Mean within 0.03 of each other: Adamson 0.717 vs 0.724, K562 0.436
+vs 0.408, RPE1 0.680 vs 0.678. LM does not consistently beat Mean.
+
+Why Norman is worse (``scripts/check_linear_norman.py``): ``prcomp`` does not
+centre genes, so the first PC tracks expression level and genes highly
+expressed in control get embeddings 10-20x the median norm. Unseen CRISPRa
+targets among them (CKS1B, SET and NCL rank 78, 37 and 43 in control
+expression) are extrapolated far along ``G K p`` with the wrong sign (Pearson
+delta -0.50, -0.41, -0.30 vs 0.66, 0.49, 0.34 for ``train_mean``). They account
+for the mean gap; the per-perturbation median difference is -0.02, which is the
+paper's range. The 0.456 / 0.576 numbers come from the pre-``gears_compat``
+split (27 unseen singles). On the GEARS-compatible split (``gears_compat:
+true``, seed 1, 26 unseen singles, only CKS1B affected) the means are 0.569 vs
+0.597. Scoring
+on the top 1000 expressed genes or fitting on ``train`` only changes these by
+less than 0.02. ``ridge_penalty=100`` closes the gap on both splits (0.582 vs
+0.576 and 0.611 vs 0.597), but the paper's defaults are kept for fidelity.
 """
 
 from __future__ import annotations

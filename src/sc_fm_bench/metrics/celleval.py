@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import json
+import os
+import shutil
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +23,9 @@ _INSTALL_HINT = (
     "cell-eval is required for run_cell_eval; install it with "
     "`uv pip install cell-eval` (or the project's optional extra)."
 )
+# Packages whose versions key the real DE cache; cell-eval's real DE file name.
+_DE_PACKAGES = ("cell-eval", "pdex")
+_REAL_DE_FILE = "real_de.csv"
 # Same bounds as cell_eval.utils.guess_is_lognorm (epsilon, max_threshold).
 _FRACTION_EPS = 1e-3
 _MAX_LOG1P = 15.0
@@ -71,6 +78,89 @@ def _to_pandas(frame: Any) -> pd.DataFrame:
     return converted
 
 
+def _dense(adata: AnnData) -> AnnData:
+    """Return ``adata`` with a dense float32 ``X`` (unchanged if already dense)."""
+    if not sparse.issparse(adata.X):
+        return adata
+    return AnnData(
+        X=np.asarray(adata.X.toarray(), dtype=np.float32),
+        obs=adata.obs,
+        var=adata.var,
+    )
+
+
+def _versions() -> dict[str, str | None]:
+    """Return the versions of the packages that produce the real DE table."""
+    found: dict[str, str | None] = {}
+    for package in _DE_PACKAGES:
+        try:
+            found[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            found[package] = None
+    return found
+
+
+def _meta_path(cache: Path) -> Path:
+    """Return the sidecar path of a real DE cache file."""
+    return cache.with_name(cache.name + ".meta.json")
+
+
+def _cache_meta(adata_real: AnnData, pert_col: str) -> dict[str, Any]:
+    """Describe the real cells and DE software a cached table must match."""
+    counts = adata_real.obs[pert_col].astype(str).value_counts()
+    return {
+        "versions": _versions(),
+        "cells_per_group": {str(k): int(v) for k, v in sorted(counts.items())},
+        "genes": [str(gene) for gene in adata_real.var_names],
+    }
+
+
+def _cache_is_valid(
+    cache: Path, adata_real: AnnData, pert_col: str, control_label: str
+) -> bool:
+    """Check that a cached real DE table matches ``adata_real`` and versions.
+
+    The sidecar must record the same cell-eval/pdex versions, cells per
+    perturbation and genes, and the table must cover every non-control
+    perturbation and exactly those genes.
+    """
+    meta_path = _meta_path(cache)
+    if not cache.is_file() or not meta_path.is_file():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    expected = _cache_meta(adata_real, pert_col)
+    if meta != expected:
+        return False
+    table = pd.read_csv(cache, usecols=["target", "feature"], dtype=str)
+    targets = set(expected["cells_per_group"]) - {control_label}
+    return set(table["target"]) == targets and set(table["feature"]) == set(
+        expected["genes"]
+    )
+
+
+def _store_cache(outdir: Path, cache: Path, adata_real: AnnData, pert_col: str) -> None:
+    """Copy ``outdir/real_de.csv`` to ``cache`` atomically, with a sidecar."""
+    source = outdir / _REAL_DE_FILE
+    if not source.is_file():
+        logger.warning("cell-eval wrote no %s; real DE cache not stored.", source)
+        return
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    suffix = f".{os.getpid()}.tmp"
+    table_tmp = cache.with_name(f".{cache.name}{suffix}")
+    shutil.copyfile(source, table_tmp)
+    os.replace(table_tmp, cache)
+    meta_path = _meta_path(cache)
+    meta_tmp = meta_path.with_name(f".{meta_path.name}{suffix}")
+    meta_tmp.write_text(
+        json.dumps(_cache_meta(adata_real, pert_col)) + "\n", encoding="utf-8"
+    )
+    os.replace(meta_tmp, meta_path)
+    logger.info("Stored real DE cache at %s", cache)
+
+
 def run_cell_eval(
     adata_pred: AnnData,
     adata_real: AnnData,
@@ -79,6 +169,8 @@ def run_cell_eval(
     control_label: str = "control",
     num_threads: int = 4,
     profile: str = "full",
+    real_de_cache: Path | None = None,
+    densify: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Run cell-eval on cell-level predictions and ground truth.
 
@@ -91,6 +183,20 @@ def run_cell_eval(
 
     Mean-only predictors should be expanded to cells first with
     :func:`sc_fm_bench.models.synthesize_cells`.
+
+    Differential expression of the real cells against their control (pdex
+    Wilcoxon over every real control cell) is the dominant cost and does not
+    depend on the prediction. ``MetricsEvaluator`` accepts it precomputed via
+    ``de_real`` (a polars frame or a CSV path, read by ``_load_or_build_de`` in
+    ``cell_eval/_evaluator.py``; cell-eval 0.8.2). With ``real_de_cache`` set,
+    a valid cached table is passed as ``de_real=str(real_de_cache)``;
+    otherwise DE is computed as usual and the ``real_de.csv`` cell-eval writes
+    to ``outdir`` is copied to ``real_de_cache``. A sidecar
+    ``<real_de_cache>.meta.json`` records cell-eval/pdex versions, cells per
+    perturbation and genes; any mismatch, or a table that does not cover every
+    non-control perturbation and gene, triggers recomputation. The cache must
+    be keyed by the real cells (dataset, split, gene selection), never by
+    predictor.
 
     Parameters
     ----------
@@ -108,6 +214,18 @@ def run_cell_eval(
         Threads used by cell-eval's differential expression.
     profile : str, default="full"
         cell-eval metric profile.
+    real_de_cache : pathlib.Path, optional
+        CSV file caching the real-cell DE table (see above). ``None`` disables
+        caching.
+    densify : bool, default=False
+        Pass sparse ``X`` matrices to cell-eval as dense float32. cell-eval's
+        ``pearson_edistance`` (``edistance`` in ``cell_eval/metrics/_anndata.py``)
+        calls ``sklearn.metrics.pairwise_distances`` between each perturbation
+        and all control cells, which is about 4x slower on CSR input (sparse
+        matmul to dense); on Norman (45,823 real cells x 5,000 genes) it takes
+        64 s sparse vs 15 s dense with identical values. Costs
+        ``4 * n_cells * n_genes`` bytes per densified matrix (about 0.9 GB for
+        Norman real cells).
 
     Returns
     -------
@@ -133,14 +251,26 @@ def run_cell_eval(
     except ImportError as error:
         raise ImportError(_INSTALL_HINT) from error
     outdir.mkdir(parents=True, exist_ok=True)
+    use_cache = real_de_cache is not None and _cache_is_valid(
+        real_de_cache, adata_real, pert_col, control_label
+    )
+    if real_de_cache is not None:
+        logger.info(
+            "Real DE cache %s: %s", real_de_cache, "hit" if use_cache else "miss"
+        )
     logger.info("Running cell-eval (profile=%s) into %s", profile, outdir)
+    if densify:
+        adata_pred, adata_real = _dense(adata_pred), _dense(adata_real)
     evaluator = cell_eval.MetricsEvaluator(
         adata_pred=adata_pred,
         adata_real=adata_real,
+        de_real=str(real_de_cache) if use_cache else None,
         control_pert=control_label,
         pert_col=pert_col,
         num_threads=num_threads,
         outdir=str(outdir),
     )
+    if real_de_cache is not None and not use_cache:
+        _store_cache(outdir, real_de_cache, adata_real, pert_col)
     results, agg_results = evaluator.compute(profile=profile)
     return _to_pandas(results), _to_pandas(agg_results)
