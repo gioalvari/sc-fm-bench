@@ -57,6 +57,11 @@ undefined metrics remain missing; they are not silently excluded.
 
 ## Reporting rules
 
+Fine-tuned models consume the identical root-exported donor/study split as
+baselines. Hyperparameters are frozen using validation donors only; test donors
+remain untouched until final scoring. Results are reported if fine-tuning fails
+to improve on, or loses to, simple baselines.
+
 For every dataset/task/model combination, report completed runs, failed runs,
 resource constraints, deviations, and negative results. State dataset versions,
 QC filters, class/perturbation counts, excluded samples, split assignments, and

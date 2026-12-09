@@ -85,6 +85,13 @@ The pre-registration-style protocol is in [PROTOCOL.md](PROTOCOL.md). In brief:
 
 ## Development
 
+## Fine-tuning at scale
+
+An isolated `finetune/` environment supplies CPU-testable distributed
+Geneformer fine-tuning with Accelerate DDP/FSDP support, measured scaling, and
+portable predictions. See [finetune/RUNBOOK.md](finetune/RUNBOOK.md). No
+fine-tuning results are reported yet.
+
 ```bash
 make check
 make full

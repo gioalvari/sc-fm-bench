@@ -15,3 +15,19 @@ jobs:
           python-version: "3.11"
       - run: UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv sync --extra dev
       - run: make full
+  finetune:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: finetune
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv sync --extra dev
+      - run: UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv run ruff format --check .
+      - run: UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv run ruff check .
+      - run: UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv run mypy src
+      - run: UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv run pytest
