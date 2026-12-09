@@ -1,0 +1,26 @@
+# Norman et al. 2019 (scPerturb v1.4), GEARS simulation split, linear/mean baselines.
+schema_version: "2"
+dataset: norman2019
+split:
+  type: gears_simulation
+  seed: 1
+  train_gene_set_size: 0.75
+  combo_seen2_train_frac: 0.75
+  vary_with_seed: false
+predictors:
+  - no_change
+  - train_mean
+  - additive
+  # Three Norman targets (C19orf26, C3orf72, KIAA1804) are absent from var under
+  # these symbols; they get the control (zero) embedding instead of an error.
+  - name: linear
+    kwargs: {on_missing_gene: control}
+seeds: [0, 1, 2]
+fit_on: train_val
+n_hvg: 5000
+n_top_de: 20
+n_cells_per_perturbation: 100
+run_cell_eval: true
+cell_eval_threads: 4
+output_dir: results
+prepared_dir: data/prepared

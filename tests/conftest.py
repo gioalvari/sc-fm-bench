@@ -1,23 +1,21 @@
-"""Shared small synthetic AnnData fixtures."""
+"""Shared fixtures."""
 
-import numpy as np
-import pandas as pd
+from pathlib import Path
+
 import pytest
-from anndata import AnnData
+
+from sc_fm_bench.configs import BenchmarkConfig
 
 
 @pytest.fixture()
-def tiny_adata() -> AnnData:
-    """Return a linearly separable six-cell expression fixture."""
-    return AnnData(
-        X=np.array(
-            [[5, 0, 0], [4, 1, 0], [3, 0, 1], [0, 5, 0], [1, 4, 0], [0, 3, 1]],
-            dtype=float,
-        ),
-        obs=pd.DataFrame(
-            {
-                "donor_id": ["d1", "d1", "d2", "d3", "d3", "d4"],
-                "cell_type": ["a", "a", "a", "b", "b", "b"],
-            }
-        ),
+def synthetic_config(tmp_path: Path) -> BenchmarkConfig:
+    """Return a fast synthetic benchmark configuration writing into ``tmp_path``."""
+    return BenchmarkConfig(
+        dataset="synthetic",
+        seeds=[0, 1, 2],
+        n_hvg=40,
+        n_top_de=5,
+        n_cells_per_perturbation=10,
+        output_dir=tmp_path / "results",
+        prepared_dir=tmp_path / "prepared",
     )

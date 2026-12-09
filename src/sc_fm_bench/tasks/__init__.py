@@ -1,1 +1,1 @@
-"""Benchmark task definitions and leakage-safe split helpers."""
+"""Perturbation split definitions and leakage guards."""

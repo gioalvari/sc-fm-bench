@@ -1,7 +1,7 @@
 .PHONY: install check test full
 
 install:
-	UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv sync --extra dev
+	UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv sync --extra dev --extra eval
 
 check:
 	UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv run ruff format --check .

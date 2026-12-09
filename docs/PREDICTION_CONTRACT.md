@@ -1,0 +1,80 @@
+# Prediction file contract
+
+Foundation models run in their own environments (they often need different
+Python, CUDA or PyTorch versions than this package). They exchange data with
+the core package only through files.
+
+## 1. Inputs written by `scfmbench prepare --config <yaml>`
+
+Directory:
+`<prepared_dir>/<dataset>/gears_simulation_seed<S>_genes<f>_combo<g>_hvg<N>/`
+
+- `prepared.h5ad`: all cells, restricted to the selected genes.
+  - `.X`: `log1p(normalize_total 1e4)` expression (CSR).
+  - `layers["counts"]`: raw counts (for models that tokenise counts).
+  - `obs["perturbation"]`: `control`, `A` or `A+B` (sorted symbols).
+  - `obs["perturbation_raw"]`: source label.
+  - `obs["split"]`: `train`, `val` or `test` (GEARS simulation split).
+  - `obs["subgroup"]`: GEARS subgroup for val/test perturbations
+    (`combo_seen0`, `combo_seen1`, `combo_seen2`, `unseen_single`), empty
+    for train.
+- `split.json`: `train`, `val`, `test` label lists, `test_subgroup`,
+  `val_subgroup`, `genes` (column order), `split_seed`, and `top_de`
+  (evaluation-only DE genes; **must not** be used for training or model
+  selection).
+
+Models may train on `train` cells (and `control`) and use `val` for early
+stopping or hyperparameter selection. `test` cells must not be read before
+predictions are final.
+
+## 2. Predictions: one `.h5ad` per (model, seed)
+
+- One row per predicted cell. Any number of cells per perturbation (at least
+  2 for cell-eval; 100 is a reasonable default). Mean-only models should
+  expand predictions to cells, e.g. with
+  `sc_fm_bench.models.synthesize_cells`.
+- `obs["perturbation"]`: labels in the package convention. Every label in
+  `split.json["test"]` must be present. Extra labels (e.g. val) are ignored.
+  `control` cells are optional; if absent, real control cells from the
+  prepared data are sampled for cell-eval.
+- `var_names`: must include every gene in `split.json["genes"]`; extra genes
+  are dropped and columns are re-ordered.
+- `.X`: predicted expression on the same scale, i.e.
+  `log1p(normalize_total 1e4)`, non-negative, finite, not integer counts
+  (cell-eval rejects count-like input). Dense or sparse.
+
+## 3. Compute sidecar JSON
+
+```json
+{
+  "model": "scgpt",
+  "model_revision": "<weights id or checksum>",
+  "seed": 0,
+  "gpu_hours": 3.2,
+  "n_parameters": 51000000,
+  "finetune_budget": {"epochs": 15, "train_cells": 60000, "gpu": "A100-40GB"},
+  "device": "cuda:A100-40GB",
+  "fit_seconds": 10800,
+  "predict_seconds": 120,
+  "peak_memory_mb": 30000,
+  "notes": ["anything reviewers should know"]
+}
+```
+
+All fields are optional except that unknown fields are rejected. `seed`
+(default 0) selects the split seed when `split.vary_with_seed` is true.
+`gpu_hours` should include fine-tuning and inference, excluding
+pre-training. Values are reported as given; they are not verified.
+
+## 4. Scoring
+
+```bash
+scfmbench evaluate --config configs/norman2019-baselines.yaml \
+  --predictions preds/scgpt_seed0.h5ad --compute preds/scgpt_seed0.json \
+  --name scgpt
+```
+
+Predictions are averaged per perturbation and scored with exactly the same
+code as the in-package baselines. Results go to
+`<output_dir>/<dataset>/<name>/seed<seed>_split<split_seed>.json` plus a
+per-perturbation parquet file and, if enabled, cell-eval outputs.

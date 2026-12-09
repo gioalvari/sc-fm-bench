@@ -1,0 +1,14 @@
+# Tiny in-memory synthetic dataset for tests and quick smoke runs.
+schema_version: "2"
+dataset: synthetic
+split:
+  type: gears_simulation
+  seed: 1
+predictors: [no_change, train_mean, additive, linear]
+seeds: [0, 1, 2]
+n_hvg: 40
+n_top_de: 5
+n_cells_per_perturbation: 20
+run_cell_eval: false
+output_dir: results
+prepared_dir: data/prepared

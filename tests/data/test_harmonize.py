@@ -1,0 +1,106 @@
+"""Tests for harmonisation, labels and preprocessing helpers."""
+
+from pathlib import Path
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+
+from sc_fm_bench.data import harmonize
+from sc_fm_bench.data.labels import is_combo, label_genes, make_label
+from sc_fm_bench.data.preprocess import (
+    dispersion_scores,
+    normalize_log1p,
+    pseudobulk,
+    select_hvgs,
+)
+
+
+def test_labels_round_trip() -> None:
+    """Canonical labels sort combo genes and treat control specially."""
+    assert make_label([]) == "control"
+    assert make_label(["B", "A", "A"]) == "A+B"
+    assert label_genes("control") == []
+    assert label_genes("A+B") == ["A", "B"]
+    assert is_combo("A+B") and not is_combo("A")
+
+
+def test_scperturb_label_mapping() -> None:
+    """scPerturb labels map to the shared convention."""
+    assert harmonize.scperturb_label("control") == "control"
+    assert harmonize.scperturb_label("KLF1") == "KLF1"
+    assert harmonize.scperturb_label("RUNX1T1_CEBPE") == "CEBPE+RUNX1T1"
+
+
+def test_normalize_log1p_matches_manual() -> None:
+    """Normalisation equals log1p(x / total * 1e4) and keeps zero rows zero."""
+    counts = np.array([[1.0, 3.0, 0.0], [0.0, 0.0, 0.0], [2.0, 2.0, 4.0]])
+    result = normalize_log1p(sp.csr_matrix(counts)).toarray()
+    expected = np.log1p(counts[[0, 2]] / counts[[0, 2]].sum(1, keepdims=True) * 1e4)
+    np.testing.assert_allclose(result[[0, 2]], expected, rtol=1e-5)
+    assert not result[1].any()
+    assert sp.issparse(normalize_log1p(counts))
+
+
+def test_hvg_forces_targets_and_respects_n() -> None:
+    """Forced genes are always kept; total equals n_top when possible."""
+    rng = np.random.default_rng(0)
+    matrix = rng.poisson(rng.gamma(2, 2, size=30), size=(200, 30)).astype(float)
+    matrix[:, 5] = 0.0
+    genes = [f"g{i}" for i in range(30)]
+    chosen = select_hvgs(np.log1p(matrix), genes, 10, force_include=["g5", "zz"])
+    assert len(chosen) == 10 and "g5" in chosen
+    assert chosen == sorted(chosen, key=genes.index)
+    dense_scores = dispersion_scores(np.log1p(matrix))
+    sparse_scores = dispersion_scores(sp.csr_matrix(np.log1p(matrix)))
+    np.testing.assert_allclose(dense_scores, sparse_scores)
+    assert np.isneginf(dense_scores[5])
+    assert np.isneginf(dispersion_scores(np.zeros((3, 2)))).all()
+
+
+def test_pseudobulk_means() -> None:
+    """Pseudobulk averages cells per label, sorted by label."""
+    matrix = sp.csr_matrix(np.array([[1.0, 0.0], [3.0, 2.0], [5.0, 5.0]]))
+    frame = pseudobulk(matrix, ["b", "b", "a"], ["x", "y"])
+    assert list(frame.index) == ["a", "b"]
+    np.testing.assert_allclose(frame.loc["b"], [2.0, 1.0])
+    dense = pseudobulk(matrix.toarray(), ["b", "b", "a"], ["x", "y"])
+    pd.testing.assert_frame_equal(frame, dense)
+
+
+def test_load_synthetic_is_harmonised() -> None:
+    """The synthetic dataset is harmonised with counts and canonical labels."""
+    adata = harmonize.load_dataset("synthetic")
+    labels = set(adata.obs["perturbation"].astype(str))
+    assert "control" in labels
+    assert any("+" in label for label in labels)
+    assert "counts" in adata.layers
+    assert adata.uns["dataset"] == "synthetic"
+    assert "synthetic" in harmonize.available_datasets()
+
+
+def test_harmonize_rejects_bad_input() -> None:
+    """Non-count matrices and missing controls are rejected."""
+    obs = pd.DataFrame({"perturbation": ["control", "A"]}, index=["c1", "c2"])
+    with pytest.raises(ValueError, match="raw integer counts"):
+        harmonize.harmonize_scperturb(ad.AnnData(X=np.array([[0.5], [1.0]]), obs=obs))
+    obs_no_ctrl = pd.DataFrame({"perturbation": ["A", "B"]}, index=["c1", "c2"])
+    with pytest.raises(ValueError, match="No control"):
+        harmonize.harmonize_scperturb(
+            ad.AnnData(X=np.array([[1.0], [2.0]]), obs=obs_no_ctrl)
+        )
+
+
+def test_load_dataset_from_file_and_missing(tmp_path: Path) -> None:
+    """Registry datasets are read from the cache dir; missing files raise."""
+    with pytest.raises(FileNotFoundError, match="scfmbench download"):
+        harmonize.load_dataset("norman2019", root=tmp_path, download=False)
+    from sc_fm_bench.data.synthetic import make_synthetic_perturbation_data
+
+    raw = make_synthetic_perturbation_data(n_targets=4, n_other_genes=4, n_combos=2)
+    raw.write_h5ad(tmp_path / "NormanWeissman2019_filtered.h5ad")
+    loaded = harmonize.load_dataset("norman2019", root=tmp_path, download=False)
+    assert loaded.uns["dataset"] == "norman2019"
+    assert loaded.n_vars == 8

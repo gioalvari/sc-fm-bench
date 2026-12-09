@@ -1,102 +1,129 @@
 # sc-fm-bench
 
-`sc-fm-bench` is a deliberately conservative benchmark scaffold for asking
-whether single-cell foundation models (scGPT, Geneformer, and UCE) improve on
-simple baselines under biologically meaningful evaluation splits. It does not
-claim that a larger pretrained model is better merely because it can be run.
+**What do single-cell foundation models buy you per GPU-hour? A reproducible
+audit of perturbation prediction.**
 
-## Research question
+This repository is phase 1 of a larger project: a perturbation-prediction
+benchmark. A genetics-oriented phase 2 is in design (see Roadmap).
 
-Under donor-, study-, and perturbation-disjoint evaluation, do fixed versions of
-single-cell foundation models improve reproducible downstream performance over
-HVG + logistic regression, PCA, scVI, control-mean, and additive baselines?
+`sc-fm-bench` evaluates predictions of transcriptional responses to genetic
+perturbations (single genes and gene pairs) on public Perturb-seq data. It
+compares single-cell foundation models with simple baselines under the GEARS
+simulation split, and records the compute each model needs.
 
-## Tasks
+## Research questions (Draft, phase 1)
 
-| Task | Evaluation split | Primary metrics | Baselines |
-| --- | --- | --- | --- |
-| Cell type annotation | Donor or study, never cell | Macro-F1; balanced accuracy | HVG + logistic regression; PCA; scVI |
-| Batch integration | Dataset-defined held-out study/batch | ARI; NMI; silhouette; iLISI/kBET pending | PCA; scVI |
-| Perturbation prediction | Held-out perturbations on Norman/Replogle | Pearson on delta; MSE on top-20 DE genes | Control mean; additive |
+These questions are a draft and may change before the protocol is frozen.
 
-## Install and use
+1. **Reproducibility.** Do released foundation-model weights reproduce the
+   published perturbation-prediction numbers?
+2. **Accuracy versus compute.** How does accuracy relate to GPU-hours,
+   parameter count and fine-tuning budget, compared with no-change, mean,
+   additive and linear baselines?
+3. **DEG calibration.** Does the number of differentially expressed genes
+   implied by a prediction match the number measured in held-out cells?
 
-Python 3.11+ and `uv` are required. The core installation intentionally does
-not download model weights or GPU frameworks.
+The pre-registered protocol is in [PROTOCOL.md](PROTOCOL.md).
+
+## Status
+
+- Implemented: dataset download and verification (scPerturb, Zenodo
+  13350497), harmonisation, GEARS simulation split (re-implemented, checked
+  against a verbatim port of the GEARS sampling logic), training-only HVG
+  selection, four baselines, delta / Systema / cell-eval metrics, compute
+  accounting, external prediction scoring, reporting with bootstrap
+  intervals across seeds.
+- Run so far: baselines on Norman 2019 (CPU, laptop).
+- Not yet run: any foundation model; the Replogle datasets.
+
+## Quickstart
+
+Python 3.11+ and `uv`.
 
 ```bash
-make install
-uv run scfmbench list-tasks
-uv run scfmbench run --config configs/annotation-example.yaml
-uv run scfmbench report results/annotation-hvg_logreg-0.json
+make install                                   # uv sync --extra dev --extra eval
+uv run scfmbench list-datasets
+uv run scfmbench download norman2019           # ~700 MB into ./data/raw
+uv run scfmbench run --config configs/norman2019-baselines.yaml
+uv run scfmbench report results/
 ```
 
-Optional environments are explicit:
+cell-eval metrics need the optional `eval` extra (`cell-eval`, which
+requires `anndata>=0.12.10`); without it, set `run_cell_eval: false` or the
+cell-eval failure is recorded in each result's `notes`.
+`SCFMBENCH_DATA_DIR` changes the download directory. `run` prepares the data
+(cached under `data/prepared/`), fits every baseline for every seed, and writes
+one JSON result plus a per-perturbation parquet file per run under
+`results/<dataset>/<predictor>/`. `report` prints mean and 95% bootstrap
+interval across seeds per predictor and GEARS subgroup; add
+`--metric mse --metric centroid_accuracy` for other metrics.
+`configs/synthetic-smoke.yaml` runs in seconds on an in-memory synthetic
+dataset.
 
-```bash
-UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv sync --extra dev --extra scvi
-UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv sync --extra dev --extra models
-```
+## Adding a foundation model
 
-The current `run` command validates the protocol and writes versioned pending
-artifacts. Dataset readers and pinned foundation-model adapters are intentionally
-not implemented yet; stubs fail explicitly rather than quietly substituting an
-unknown model or preprocessing recipe.
+Foundation models run in separate environments (their Python/PyTorch
+requirements differ from this package's) and communicate through files:
 
-## Protocol
+1. `scfmbench prepare --config <yaml>` writes `prepared.h5ad` (cells, selected
+   genes, split and subgroup columns) and `split.json`.
+2. The model is fine-tuned on the train (and optionally val) cells and writes
+   cell-level predictions for every test perturbation to an `.h5ad`, plus a
+   compute JSON (GPU-hours, parameters, fine-tuning budget).
+3. `scfmbench evaluate --config <yaml> --predictions <h5ad> --compute <json>
+   --name <model>` scores them with the same code as the baselines.
 
-The pre-registration-style protocol is in [PROTOCOL.md](PROTOCOL.md). In brief:
+The full contract is in
+[docs/PREDICTION_CONTRACT.md](docs/PREDICTION_CONTRACT.md).
 
-- Hypotheses, datasets, splits, metrics, and comparison baselines are declared
-  before looking at test results.
-- Annotation splits are grouped by donor or study. A runtime guard rejects any
-  group present in both train and test partitions.
-- Every comparison uses at least three independent seeds (preferably five), and
-  reports bootstrap confidence intervals across independent runs.
-- Model repository revision, weight identifier/checksum, preprocessing recipe,
-  hardware, package versions, and random seeds are stored with each run.
-- Negative, inconclusive, failed, and non-reproducing results remain in the
-  final report; they are not replaced with selected successes.
+## Limitations
+
+- No foundation model has been evaluated yet, so none of the three questions
+  is answered.
+- The GEARS split is re-implemented, not imported. Its sampling logic is
+  tested against a verbatim port, but the scPerturb Norman labels have not
+  been compared with GEARS' own Norman files; combination label orientation
+  and gene symbol updates can change which seen-2 combinations land in test.
+- With the default single split, the deterministic baselines have
+  zero-width intervals across seeds; variation across splits needs
+  `split.vary_with_seed: true`.
+- `no_change` predicts a zero delta, so its delta Pearson correlations are
+  undefined (reported as missing, not as zero). The same holds for `additive`
+  on perturbations with no seen single gene. Subgroup means skip undefined
+  values; the report marks such cells with `(k/n)` defined perturbations, so
+  compare predictors on those rows with care.
+- DE counts from cell-eval for mean-only baselines are computed on
+  synthesised cells (control cells shifted by the predicted delta, 100 per
+  perturbation). They depend on that noise model and cell number, so Q3
+  comparisons between mean-only baselines and models that generate cells
+  need care.
+- Gene selection uses a simple dispersion criterion, not scanpy's
+  implementation; HVG sets will differ slightly from published pipelines.
+- Peak memory is the process-wide high-water mark, not per-model memory.
+- GPU-hours of external models are self-reported in the sidecar JSON.
+- The Replogle files are registered but have not been inspected.
 
 ## Roadmap
 
-| Week | Milestone | Evidence of completion |
-| --- | --- | --- |
-| 1 | Lock protocol and dataset manifests | Reviewed YAML and dataset cards |
-| 2 | Annotation data loader and leakage tests | Donor/study-disjoint smoke run |
-| 3 | Baseline suite | PCA, HVG-logreg, and scVI result artifacts |
-| 4 | Pinned foundation adapters | Reproducible embedding smoke tests |
-| 5 | Integration and perturbation runners | Held-out study/perturbation reports |
-| 6 | Analysis and release | Complete result table including negatives |
-
-## Honest limitations
-
-- This repository is a scaffold, not a completed comparison or a model-quality
-  claim.
-- scIB iLISI and kBET are declared placeholders until their exact dependency
-  and parameter contracts are implemented and tested.
-- scGPT, Geneformer, and UCE adapters intentionally raise `NotImplementedError`
-  until their weights, versions, tokenization, and normalization choices are
-  pinned.
-- Dataset-specific labels, QC rules, and perturbation definitions can dominate
-  observed differences. They must be reported rather than generalized away.
-- Compute and memory costs are relevant practical outcomes but are not yet a
-  registered primary endpoint.
+- Phase 1: perturbation-prediction audit (this repository; baselines done,
+  foundation models pending).
+- Phase 2: genetics-oriented evaluation (in design). Working idea: test
+  whether perturbation predictions are useful for interpreting GWAS and
+  trans-eQTL signals. Nothing is implemented yet.
 
 ## Development
 
-## Fine-tuning at scale
-
-An isolated `finetune/` environment supplies CPU-testable distributed
-Geneformer fine-tuning with Accelerate DDP/FSDP support, measured scaling, and
-portable predictions. See [finetune/RUNBOOK.md](finetune/RUNBOOK.md). No
-fine-tuning results are reported yet.
-
 ```bash
-make check
-make full
+make check   # ruff format --check, ruff, mypy src
+make full    # check + pytest with branch coverage >= 80%
 ```
 
-`make full` runs formatting, linting, strict type checking, and branch coverage
-with an 80% minimum. Raw data and run artifacts are intentionally ignored by
-Git; only schemas and documented summaries should be committed.
+Tests that need network access are marked `network` and deselected by
+default (`uv run pytest -m network` runs them). Raw data, prepared data and
+results are ignored by git. The earlier multi-task scaffold (annotation and
+integration) is preserved in the git tag `v0-multitask-wip`.
+
+## Data licence
+
+scPerturb data are CC-BY-4.0 (Peidli et al. 2024, *Nature Methods*); cite the
+original studies (Norman et al. 2019; Replogle et al. 2022) when using them.

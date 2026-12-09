@@ -1,0 +1,200 @@
+"""Tests for the GEARS simulation split re-implementation."""
+
+import itertools
+import random
+
+import numpy as np
+import pytest
+
+from sc_fm_bench.tasks.split_gears import (
+    SUBGROUPS,
+    from_gears_label,
+    gears_simulation_split,
+    simulation_split,
+    to_gears_label,
+)
+from sc_fm_bench.tasks.splits import assert_disjoint_groups
+
+
+def synthetic_labels(n_genes: int = 20, n_combos: int = 60, seed: int = 0) -> list[str]:
+    """Return package labels: control, all singles and random combos."""
+    genes = [f"G{i:02d}" for i in range(n_genes)]
+    pairs = list(itertools.combinations(genes, 2))
+    rng = random.Random(seed)
+    combos = ["+".join(pair) for pair in rng.sample(pairs, n_combos)]
+    return ["control", *genes, *combos]
+
+
+# --- Verbatim-logic oracle of GEARS DataSplitter (global legacy RNG) ---------
+
+
+def _oracle_perts_from_genes(genes, pert_list, type_):  # type: ignore[no-untyped-def]
+    singles = [p for p in pert_list if ("ctrl" in p) and (p != "ctrl")]
+    combos = [p for p in pert_list if "ctrl" not in p]
+    candidates = singles if type_ == "single" else combos
+    out = []
+    for p in candidates:
+        parts = p.split("+")
+        parsed = (
+            [parts[1] if parts[0] == "ctrl" else parts[0]]
+            if ("ctrl" in p and p != "ctrl")
+            else [parts[0], parts[1]]
+        )
+        for g in genes:
+            if g in parsed:
+                out.append(p)
+                break
+    return out
+
+
+def _oracle_genes(perts):  # type: ignore[no-untyped-def]
+    gene_list = [p.split("+") for p in np.unique(perts)]
+    gene_list = [item for sub in gene_list for item in sub]
+    return np.unique([g for g in gene_list if g != "ctrl"])
+
+
+def _oracle_split(pert_list, tgs, frac, seed):  # type: ignore[no-untyped-def]
+    unique_pert_genes = _oracle_genes(pert_list)
+    pert_train, pert_test = [], []
+    np.random.seed(seed=seed)
+    train_genes = np.random.choice(
+        unique_pert_genes, int(len(unique_pert_genes) * tgs), replace=False
+    )
+    ood_genes = np.setdiff1d(unique_pert_genes, train_genes)
+    pert_train.extend(_oracle_perts_from_genes(train_genes, pert_list, "single"))
+    pert_combo = _oracle_perts_from_genes(train_genes, pert_list, "combo")
+    seen1 = [
+        x for x in pert_combo if len([t for t in x.split("+") if t in train_genes]) == 1
+    ]
+    pert_test.extend(seen1)
+    pert_combo = np.setdiff1d(pert_combo, seen1)
+    np.random.seed(seed=seed)
+    combo_train = np.random.choice(
+        pert_combo, int(len(pert_combo) * frac), replace=False
+    )
+    seen2 = np.setdiff1d(pert_combo, combo_train).tolist()
+    pert_test.extend(seen2)
+    pert_train.extend(combo_train)
+    unseen = _oracle_perts_from_genes(ood_genes, pert_list, "single")
+    combo_ood = _oracle_perts_from_genes(ood_genes, pert_list, "combo")
+    pert_test.extend(unseen)
+    seen0 = [
+        x for x in combo_ood if len([t for t in x.split("+") if t in train_genes]) == 0
+    ]
+    pert_test.extend(seen0)
+    return (
+        pert_train,
+        pert_test,
+        {
+            "combo_seen0": seen0,
+            "combo_seen1": seen1,
+            "combo_seen2": seen2,
+            "unseen_single": unseen,
+        },
+    )
+
+
+def _oracle(conditions, seed):  # type: ignore[no-untyped-def]
+    np.random.seed(seed=seed)
+    unique = [p for p in dict.fromkeys(conditions) if p != "ctrl"]
+    train, test, test_sub = _oracle_split(unique, 0.75, 0.75, seed)
+    train, val, val_sub = _oracle_split(train, 0.9, 0.9, seed)
+    train.append("ctrl")
+    return train, val, test, test_sub, val_sub
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 7])
+def test_matches_gears_oracle(seed: int) -> None:
+    """Sets and subgroups equal a verbatim port using NumPy's global RNG."""
+    labels = synthetic_labels(n_genes=24, n_combos=80, seed=seed)
+    conditions = [to_gears_label(label) for label in labels]
+    split = gears_simulation_split(conditions, seed=seed)
+    train, val, test, test_sub, val_sub = _oracle(conditions, seed)
+    assert set(split.train) == {str(x) for x in train}
+    assert set(split.val) == {str(x) for x in val}
+    assert set(split.test) == {str(x) for x in test}
+    for name in SUBGROUPS:
+        assert set(split.test_subgroup[name]) == {str(x) for x in test_sub[name]}
+        assert set(split.val_subgroup[name]) == {str(x) for x in val_sub[name]}
+
+
+def test_partitions_are_disjoint_and_complete() -> None:
+    """Train, val and test are disjoint and cover every label exactly once."""
+    labels = synthetic_labels()
+    split = simulation_split(labels, seed=1)
+    assert_disjoint_groups(split.train, split.test)
+    assert_disjoint_groups(split.val, split.test)
+    assert_disjoint_groups(split.train, split.val)
+    assert sorted(split.train + split.val + split.test) == sorted(labels)
+    assert "control" in split.train
+    assert set(split.test_subgroup) == set(split.test)
+    assert set(split.val_subgroup) == set(split.val)
+    assignment = split.assignment()
+    assert assignment["control"] == "train"
+    assert {assignment[label] for label in split.test} == {"test"}
+
+
+def test_subgroup_definitions() -> None:
+    """Subgroups follow the number of 'seen' genes of the first-stage split."""
+    labels = synthetic_labels(n_genes=20, n_combos=80)
+    split = simulation_split(labels, seed=1)
+    seen = {
+        label
+        for label in split.train + split.val
+        if label != "control" and "+" not in label
+    }
+    assert len(seen) == int(20 * 0.75)
+    for label, group in split.test_subgroup.items():
+        n_seen = sum(gene in seen for gene in label.split("+"))
+        if group == "unseen_single":
+            assert "+" not in label and n_seen == 0
+        else:
+            assert "+" in label
+            assert n_seen == int(group[-1])
+    for label in split.train + split.val:
+        if "+" in label:
+            assert all(gene in seen for gene in label.split("+"))
+
+
+def test_determinism_and_order_invariance() -> None:
+    """Equal seeds give equal splits regardless of label order."""
+    labels = synthetic_labels()
+    shuffled = labels.copy()
+    random.Random(5).shuffle(shuffled)
+    first = simulation_split(labels, seed=3)
+    assert first == simulation_split(shuffled * 2, seed=3)
+    assert first != simulation_split(labels, seed=4)
+
+
+def test_orientation_changes_only_seen2_sampling() -> None:
+    """Combo orientation can change seen-2 membership but not seen sets."""
+    labels = synthetic_labels(n_combos=80)
+    flipped = {
+        label: list(reversed(label.split("+"))) for label in labels if "+" in label
+    }
+    a = simulation_split(labels, seed=1)
+    b = simulation_split(labels, seed=1, orientation=flipped)
+    for group in ("unseen_single", "combo_seen0", "combo_seen1"):
+        assert {k for k, v in a.test_subgroup.items() if v == group} == {
+            k for k, v in b.test_subgroup.items() if v == group
+        }
+
+
+def test_label_adapters() -> None:
+    """Package and GEARS labels convert both ways."""
+    assert to_gears_label("control") == "ctrl"
+    assert to_gears_label("A") == "A+ctrl"
+    assert to_gears_label("A+B") == "A+B"
+    assert to_gears_label("A+B", ["B", "A"]) == "B+A"
+    with pytest.raises(ValueError, match="Orientation"):
+        to_gears_label("A+B", ["A", "C"])
+    assert from_gears_label("ctrl") == "control"
+    assert from_gears_label("A+ctrl") == "A"
+    assert from_gears_label("ctrl+A") == "A"
+    assert from_gears_label("B+A") == "A+B"
+
+
+def test_group_leakage_raises() -> None:
+    """Directly supplied overlapping groups are rejected."""
+    with pytest.raises(ValueError, match="leakage"):
+        assert_disjoint_groups(["a"], ["a"])
