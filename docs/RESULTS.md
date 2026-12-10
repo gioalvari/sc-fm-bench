@@ -240,6 +240,22 @@ line with Ahlmann-Eltze et al. (2025), at under one CPU second per seed plus a
 one-off 5 CPU-second export. The ridge penalty is kept at 0.1 for fidelity and
 is not tuned for 512-dimensional embeddings.
 
+Run: `results/norman2019/20261210T183939Z_d69d72b2`, from a clean checkout of
+`536735c` (every result records `git_commit` `536735c`, not dirty; 6
+predictors x 3 seeds). It reproduces the earlier run from the uncommitted tree
+(`20261210T174252Z_d69d72b2`, since deleted): pseudobulk metrics and
+per-perturbation tables are identical; cell-eval values differ by at most
+4.6e-13 (floating-point summation order in cell-eval).
+
+```bash
+uv run scfmbench run --config configs/norman2019-scgpt-embeddings.yaml
+```
+
+Compute (CPU, same laptop): fit + predict per seed 0.09-0.37 CPU s for the
+three `linear_scgpt_*` models (`linear` 0.09-0.21 s); the whole run (3 splits
+from the prepared cache, 18 fits, 18 cell-eval runs) took 426 s wall, 810
+CPU s, 12.7 GB peak RSS.
+
 ## Caveats
 
 - 3 seeds; intervals for the small subgroups (`combo_seen0`: 4-9
@@ -263,13 +279,15 @@ doubles. Baselines only; GEARS not trained yet.
 
 | Data | Config | Result directory | Code |
 |---|---|---|---|
-| scFoundation copy (paper's data) | `configs/norman2019-ahlmann-eltze.yaml` | `results/norman2019_scfoundation/20261210T174832Z_044c7765` | `71a2e48` + uncommitted changes of this protocol |
-| scPerturb (ours) | `configs/norman2019-ahlmann-eltze-scperturb.yaml` | `results/norman2019/20261210T175134Z_c2ff11f3` | same |
+| scFoundation copy (paper's data) | `configs/norman2019-ahlmann-eltze.yaml` | `results/norman2019_scfoundation/20261210T183901Z_044c7765` | `536735c` |
+| scPerturb (ours) | `configs/norman2019-ahlmann-eltze-scperturb.yaml` | `results/norman2019/20261210T183916Z_c2ff11f3` | `536735c` |
 
-Both runs are complete (4 predictors x 5 seeds, 62 scored doubles each, no
-notes). Changes to the tree after them were only formatting, a merged
-`with` statement in `data/download.py`, tests and docs, none of which
-affects the numbers, so they were not rerun.
+Both runs are from a clean checkout of `536735c` (every result records
+`git_commit` `536735c`, not dirty) and complete (4 predictors x 5 seeds, 62
+scored doubles each, no notes). They reproduce the earlier runs from the
+uncommitted tree (`20261210T174832Z_044c7765`, `20261210T175134Z_c2ff11f3`,
+since deleted) exactly: every metric and per-perturbation value is
+identical (max difference 0).
 
 ```bash
 uv run scfmbench run --config configs/norman2019-ahlmann-eltze.yaml
@@ -347,10 +365,16 @@ The `ae_test` and `ae_val` subgroups give similar values (e.g. `additive` L2
 
 ### Compute
 
-CPU, Apple arm64 laptop. Whole run (5 splits, 20 fits, DE recovery on):
-scFoundation copy 87 s wall, 7.3 GB peak RSS; scPerturb 170 s wall,
-9.2 GB. Fit + predict per seed is below 0.01 CPU s for every baseline
-(`linear` 0.007-0.009 s).
+CPU, Apple arm64 laptop. Fit + predict per seed is at most 0.013 CPU s for
+every baseline (`linear` 0.008-0.013 s, the others 0.001-0.003 s).
+
+- **First run (prepared data and real-DE tables built from scratch):** whole
+  run (5 splits, 20 fits, DE recovery on) took 87 s wall and 7.3 GB peak RSS
+  on the scFoundation copy, and 170 s and 9.2 GB on scPerturb. Preparing a
+  split cost 8.9 and 21.8 CPU s.
+- **Clean rerun at `536735c` (both caches reused, identical inputs):** 16 s
+  wall and 4.9 GB, and 23 s and 8.9 GB; loading a cached split cost 1.7-1.9
+  and 3.5-3.6 CPU s (`prepare_cpu_seconds`).
 
 ### GEARS on this protocol: cost estimate (not run)
 
