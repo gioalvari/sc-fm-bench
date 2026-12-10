@@ -9,8 +9,11 @@ from anndata import AnnData
 
 from scfmbench_gears.run import (
     GO_FILES,
+    VAL_DE_MSE,
+    best_epoch,
     build_gears_adata,
     check_go_files,
+    curve_note,
     from_gears_label,
     gears_split,
     genes_missing_from_go,
@@ -65,3 +68,16 @@ def test_check_go_files(tmp_path: Path) -> None:
         (tmp_path / name).write_bytes(b"x")
     with pytest.raises(ValueError, match="SHA-256"):
         check_go_files(tmp_path)
+
+
+def test_best_epoch_follows_gears_rule() -> None:
+    line = "Train Top 20 DE MSE: 0.0989 Validation Top 20 DE MSE: 0.2163. "
+    found = VAL_DE_MSE.search(line)
+    assert found is not None
+    assert float(found.group(1)) == pytest.approx(0.2163)
+    assert best_epoch([0.3, 0.2, 0.25, 0.2]) == 2
+    assert best_epoch([]) is None
+
+
+def test_curve_note_lists_epochs() -> None:
+    assert curve_note([0.1404, 0.08]).endswith(": 0.1404, 0.08")

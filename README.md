@@ -36,7 +36,8 @@ The pre-registered protocol is in [PROTOCOL.md](PROTOCOL.md).
   metrics, compute
   accounting, external prediction scoring, reporting with bootstrap
   intervals across seeds.
-- Run so far: baselines on Norman 2019 (CPU, laptop).
+- Run so far: baselines and GEARS (first external model, not a foundation
+  model) on Norman 2019 (CPU, laptop); see [docs/RESULTS.md](docs/RESULTS.md).
 - Not yet run: any foundation model; the Replogle datasets.
 
 ## Quickstart

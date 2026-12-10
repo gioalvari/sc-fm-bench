@@ -67,11 +67,15 @@ uv run scfmbench evaluate --config configs/norman2019-baselines.yaml \
   the baselines; the sidecar sets `cell_level_model: false`. The means are
   also written to `predicted_means.parquet`; pass them to `evaluate --means`
   so pseudobulk metrics use the means, as for the baselines (GEARS predicts
-  negative values for about 30% of entries, mostly tiny; cell synthesis clips
+  negative values for 3-31% of entries on Norman seeds 1-3, mostly tiny; the
+  share is highest for the one-epoch seed-1 model; cell synthesis clips
   them).
 - The sidecar records wall-clock training and prediction time, CPU hours
   (process user + system time), GPU hours (0 on CPU), parameter count,
-  training budget, device and package versions.
+  training budget (including `best_epoch`, the epoch GEARS kept), device and
+  package versions; the per-epoch validation top-20-DE MSE is written as a
+  note (`finetune_budget` holds scalars only). Norman results:
+  [docs/RESULTS.md](../../docs/RESULTS.md).
 
 ## Development
 

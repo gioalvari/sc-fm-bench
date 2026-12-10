@@ -29,6 +29,7 @@ import json
 import logging
 import pickle
 import random
+import re
 import resource
 import sys
 import time
@@ -95,6 +96,9 @@ GO_FILES = {
     ),
 }
 GO_GRAPH_CSV = Path("go_essential_all") / "go_essential_all.csv"
+# GEARS' per-epoch log line (gears/gears.py:557-560); the epoch with the lowest
+# validation top-20-DE MSE is kept (strict "<", gears/gears.py:570).
+VAL_DE_MSE = re.compile(r"Validation Top 20 DE MSE: (\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)")
 
 
 def to_gears_label(label: str) -> str:
@@ -216,8 +220,55 @@ def check_go_files(data_dir: Path) -> None:
         raise FileNotFoundError(f"Extract go_essential_all.tar.gz in {data_dir}")
 
 
-def _route_gears_output() -> None:
-    """Send GEARS' ``print_sys`` output to a timestamped logger."""
+def best_epoch(val_de_mse: Sequence[float]) -> int | None:
+    """Return the epoch GEARS keeps (1-based), as ``GEARS.train`` selects it.
+
+    Parameters
+    ----------
+    val_de_mse : Sequence of float
+        Validation top-20-DE MSE per epoch, in order.
+
+    Returns
+    -------
+    int or None
+        First epoch with the minimum value; ``None`` when empty.
+    """
+    best: int | None = None
+    lowest = float("inf")
+    for epoch, value in enumerate(val_de_mse, start=1):
+        if value < lowest:
+            lowest, best = value, epoch
+    return best
+
+
+def curve_note(val_de_mse: Sequence[float]) -> str:
+    """Format the per-epoch validation curve as a sidecar note.
+
+    ``finetune_budget`` only holds scalars (``ExternalCompute``), so the
+    curve is recorded as text.
+
+    Parameters
+    ----------
+    val_de_mse : Sequence of float
+        Validation top-20-DE MSE per epoch, in order.
+
+    Returns
+    -------
+    str
+        Note listing the values, epoch 1 first.
+    """
+    values = ", ".join(f"{value:g}" for value in val_de_mse)
+    return f"validation top-20-DE MSE per epoch (GEARS selection metric): {values}"
+
+
+def _route_gears_output(val_de_mse: list[float] | None = None) -> None:
+    """Send GEARS' ``print_sys`` output to a timestamped logger.
+
+    Parameters
+    ----------
+    val_de_mse : list of float, optional
+        Receives the validation top-20-DE MSE of each epoch.
+    """
     import gears.data_utils
     import gears.gears
     import gears.pertdata
@@ -225,6 +276,10 @@ def _route_gears_output() -> None:
 
     def log(message: object) -> None:
         gears_logger.info("%s", message)
+        if val_de_mse is not None:
+            found = VAL_DE_MSE.search(str(message))
+            if found:
+                val_de_mse.append(float(found.group(1)))
 
     for module in (gears.gears, gears.pertdata, gears.utils, gears.data_utils):
         module.print_sys = log  # type: ignore[attr-defined]
@@ -389,7 +444,8 @@ def run(
     from gears import GEARS, PertData
 
     check_go_files(data_dir)
-    _route_gears_output()
+    val_de_mse: list[float] = []
+    _route_gears_output(val_de_mse)
     split = json.loads((input_dir / SPLIT_JSON).read_text(encoding="utf-8"))
     prepared = ad.read_h5ad(input_dir / PREPARED_H5AD)
     if [str(g) for g in prepared.var_names] != split["genes"]:
@@ -487,6 +543,7 @@ def run(
             "train_cells": counts["train"],
             "val_cells": counts["val"],
             "preprocess_seconds": round(process_seconds, 1),
+            "best_epoch": best_epoch(val_de_mse),
         },
         "cell_level_model": False,
         "device": device_name,
@@ -498,6 +555,7 @@ def run(
             "GEARS trained on train, best epoch selected on val (GEARS rule); "
             "split passed as GEARS custom split and verified against split.json",
             "mean-only model: cells synthesised with sc_fm_bench synthesize_cells",
+            curve_note(val_de_mse),
             *notes,
         ],
     }
