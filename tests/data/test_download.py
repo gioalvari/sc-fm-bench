@@ -3,6 +3,7 @@
 import hashlib
 import io
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import BinaryIO
 
@@ -142,3 +143,36 @@ def test_zenodo_record_is_reachable() -> None:
     request.add_header("Range", "bytes=0-15")
     with urllib.request.urlopen(request, timeout=30) as response:
         assert len(response.read()) == 16
+
+
+def test_scfoundation_norman_is_a_zip_on_figshare() -> None:
+    """The paper's Norman copy is a figshare zip with one h5ad member."""
+    spec = get_dataset_spec("norman2019_scfoundation")
+    assert spec.url == "https://ndownloader.figshare.com/files/44477939"
+    assert spec.archive_member is not None
+    assert spec.archive_member.endswith(".h5ad")
+
+
+def test_extract_member(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zip members are extracted once next to the archive."""
+    spec = DatasetSpec(
+        key="zipped",
+        filename="bundle.zip",
+        size_bytes=0,
+        md5=None,
+        description="zipped",
+        archive_member="inner/dir/data.h5ad",
+    )
+    monkeypatch.setitem(DATASETS, "zipped", spec)
+    with zipfile.ZipFile(tmp_path / "bundle.zip", "w") as bundle:
+        bundle.writestr("inner/dir/data.h5ad", PAYLOAD)
+    target = dl.extract_member("zipped", tmp_path)
+    assert target == tmp_path / "data.h5ad" == dl.extracted_path("zipped", tmp_path)
+    assert target.read_bytes() == PAYLOAD
+    (tmp_path / "bundle.zip").unlink()
+    assert dl.extract_member("zipped", tmp_path) == target
+    assert dl.extracted_path("norman2019", tmp_path) == dl.dataset_path(
+        "norman2019", tmp_path
+    )
+    with pytest.raises(ValueError, match="not a zip"):
+        dl.extract_member("norman2019", tmp_path)

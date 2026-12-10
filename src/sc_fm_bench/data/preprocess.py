@@ -266,9 +266,20 @@ def select_hvgs(
     list[str]
         Selected genes in their original column order.
     """
+    scores = dispersion_scores(matrix, row_mask=row_mask, counts_totals=counts_totals)
+    return _select_by_scores(scores, genes, n_top, force_include)
+
+
+def _select_by_scores(
+    scores: np.ndarray,
+    genes: Sequence[str],
+    n_top: int,
+    force_include: Iterable[str],
+) -> list[str]:
+    """Keep forced genes plus the best-scoring rest, in column order."""
     gene_index = pd.Index(genes)
     forced = gene_index.isin(list(force_include))
-    scores = dispersion_scores(matrix, row_mask=row_mask, counts_totals=counts_totals)
+    scores = np.array(scores, dtype=np.float64)
     scores[forced] = np.inf
     n_keep = max(n_top, int(forced.sum()))
     order = np.argsort(-scores, kind="stable")[:n_keep]
@@ -276,6 +287,60 @@ def select_hvgs(
     keep = np.sort(order)
     logger.info(
         "Selected %d genes (%d forced perturbation targets)", keep.size, forced.sum()
+    )
+    return [str(gene) for gene in gene_index[keep]]
+
+
+def select_top_mean_genes(
+    matrix: Matrix,
+    genes: Sequence[str],
+    n_top: int,
+    force_include: Iterable[str] = (),
+    row_mask: np.ndarray | None = None,
+    counts_totals: np.ndarray | None = None,
+) -> list[str]:
+    """Select the genes with the highest mean expression in ``row_mask`` cells.
+
+    With ``row_mask`` selecting the control cells this keeps the genes the
+    Ahlmann-Eltze et al. metrics are computed on (the most expressed control
+    genes, :mod:`sc_fm_bench.metrics.ahlmann_eltze`). Ties keep column order
+    (stable sort, R ``ties = "first"``); ``force_include`` genes are always
+    kept, on top of the ``n_top`` best.
+
+    Parameters
+    ----------
+    matrix
+        Log-normalised expression (or raw counts with ``counts_totals``),
+        cells x genes.
+    genes
+        Gene names matching the columns of ``matrix``.
+    n_top
+        Number of top-mean genes.
+    force_include
+        Genes to keep regardless of their mean (e.g. perturbation targets).
+    row_mask
+        Boolean mask of the cells to average over.
+    counts_totals
+        Per-cell library sizes when ``matrix`` holds raw counts.
+
+    Returns
+    -------
+    list[str]
+        Selected genes in their original column order.
+    """
+    row_scale = None
+    if counts_totals is not None:
+        row_scale = _row_scale(np.asarray(counts_totals, dtype=np.float64), TARGET_SUM)
+    mean, _ = _column_mean_var(matrix, row_mask, row_scale)
+    gene_index = pd.Index(genes)
+    forced = gene_index.isin(list(force_include))
+    top = np.argsort(-mean, kind="stable")[:n_top]
+    keep = np.union1d(top, np.flatnonzero(forced))
+    logger.info(
+        "Selected %d genes (%d top control-mean, %d forced targets)",
+        keep.size,
+        top.size,
+        forced.sum(),
     )
     return [str(gene) for gene in gene_index[keep]]
 

@@ -1,5 +1,6 @@
 """Tests for harmonisation, labels and preprocessing helpers."""
 
+import zipfile
 from pathlib import Path
 
 import anndata as ad
@@ -16,6 +17,7 @@ from sc_fm_bench.data.preprocess import (
     normalize_log1p,
     pseudobulk,
     select_hvgs,
+    select_top_mean_genes,
 )
 
 
@@ -158,3 +160,87 @@ def test_harmonize_can_keep_counts_in_x() -> None:
     np.testing.assert_allclose(
         adata.obs["total_counts"], np.asarray(adata.X.sum(axis=1)).ravel()
     )
+
+
+def test_gears_condition_label() -> None:
+    """GEARS conditions map to package labels."""
+    assert harmonize.gears_condition_label("ctrl") == "control"
+    assert harmonize.gears_condition_label("KLF1+ctrl") == "KLF1"
+    assert harmonize.gears_condition_label("ctrl+KLF1") == "KLF1"
+    assert harmonize.gears_condition_label("CEBPE+CEBPB") == "CEBPB+CEBPE"
+
+
+def gears_lognorm_adata() -> ad.AnnData:
+    """Small GEARS-format AnnData with log-normalised expression."""
+    x = np.log1p(np.array([[1.0, 0.0], [2.0, 1.0], [0.0, 3.0], [1.0, 1.0]]))
+    obs = pd.DataFrame(
+        {"condition": ["ctrl", "A+ctrl", "B+A", "ctrl"]},
+        index=[f"c{i}" for i in range(4)],
+    )
+    return ad.AnnData(X=x, obs=obs, var=pd.DataFrame(index=["A", "B"]))
+
+
+def test_harmonize_gears_lognorm_keeps_expression() -> None:
+    """X is kept as distributed; labels and source conditions are recorded."""
+    source = gears_lognorm_adata()
+    out = harmonize.harmonize_gears_lognorm(source)
+    assert out.uns["x_is_counts"] is False
+    assert not out.layers
+    np.testing.assert_allclose(out.X.toarray(), source.X, rtol=1e-6)
+    assert list(out.obs["perturbation"]) == ["control", "A", "A+B", "control"]
+    assert list(out.obs["perturbation_raw"]) == ["ctrl", "A+ctrl", "B+A", "ctrl"]
+
+
+def test_harmonize_gears_lognorm_rejects_bad_input() -> None:
+    """Negative values or a missing control raise."""
+    bad = gears_lognorm_adata()
+    bad.X = -bad.X - 1.0
+    with pytest.raises(ValueError, match="non-negative"):
+        harmonize.harmonize_gears_lognorm(bad)
+    no_control = gears_lognorm_adata()
+    no_control.obs["condition"] = ["A+ctrl"] * 4
+    with pytest.raises(ValueError, match="No control"):
+        harmonize.harmonize_gears_lognorm(no_control)
+
+
+def test_select_top_mean_genes() -> None:
+    """Top control-mean genes plus forced targets, in column order."""
+    x = np.array([[5.0, 1.0, 3.0, 0.0], [5.0, 1.0, 3.0, 0.0], [0.0, 9.0, 0.0, 9.0]])
+    genes = ["a", "b", "c", "d"]
+    mask = np.array([True, True, False])
+    assert select_top_mean_genes(x, genes, 2, row_mask=mask) == ["a", "c"]
+    assert select_top_mean_genes(x, genes, 2, ["d"], row_mask=mask) == [
+        "a",
+        "c",
+        "d",
+    ]
+    assert select_top_mean_genes(sp.csr_matrix(x), genes, 1) == ["b"]
+
+
+def test_select_top_mean_genes_on_counts_equals_lognorm() -> None:
+    """Raw counts with totals give the same genes as log-normalised input."""
+    rng = np.random.default_rng(1)
+    counts = rng.poisson(2.0, size=(30, 12)).astype(np.float32)
+    totals = library_sizes(counts)
+    genes = [f"g{i}" for i in range(12)]
+    expected = select_top_mean_genes(normalize_log1p(counts).toarray(), genes, 5)
+    got = select_top_mean_genes(sp.csr_matrix(counts), genes, 5, counts_totals=totals)
+    assert got == expected
+
+
+def test_load_zipped_gears_dataset(tmp_path: Path) -> None:
+    """The scFoundation Norman copy is extracted from its zip and harmonised."""
+    from sc_fm_bench.data.registry import get_dataset_spec
+
+    spec = get_dataset_spec("norman2019_scfoundation")
+    assert spec.archive_member is not None
+    h5ad = tmp_path / "member.h5ad"
+    gears_lognorm_adata().write_h5ad(h5ad)
+    with zipfile.ZipFile(tmp_path / spec.filename, "w") as bundle:
+        bundle.write(h5ad, spec.archive_member)
+    loaded = harmonize.load_dataset(
+        "norman2019_scfoundation", root=tmp_path, download=False
+    )
+    assert loaded.uns["dataset"] == "norman2019_scfoundation"
+    assert loaded.uns["x_is_counts"] is False
+    assert (tmp_path / Path(spec.archive_member).name).is_file()

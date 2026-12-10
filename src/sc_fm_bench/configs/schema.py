@@ -9,17 +9,28 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 DEFAULT_PREDICTORS = ["no_change", "train_mean", "additive", "linear"]
 
 
+SplitType = Literal["gears_simulation", "ahlmann_eltze_double"]
+GeneSelection = Literal["hvg", "top_control_mean"]
+
+
 class SplitConfig(BaseModel):
-    """GEARS ``simulation`` split settings (GEARS defaults).
+    """Perturbation split settings.
+
+    ``type="gears_simulation"`` (default) is the GEARS ``simulation`` split
+    with GEARS defaults; ``type="ahlmann_eltze_double"`` is the
+    double-perturbation split of Ahlmann-Eltze, Huber & Anders (Nat Methods
+    2025, :mod:`sc_fm_bench.tasks.split_ahlmann_eltze`), which ignores
+    ``train_gene_set_size`` and ``combo_seen2_train_frac``.
 
     ``gears_compat`` applies the dataset's entry in
-    :data:`sc_fm_bench.tasks.split_gears.GEARS_COMPAT` (symbol aliases and
-    GEARS perturbation-graph exclusions) so that the split equals GEARS' split
-    of its own copy of the data; it is a no-op for datasets without an entry.
+    :data:`sc_fm_bench.tasks.split_gears.GEARS_COMPAT` (GEARS split) or
+    :data:`sc_fm_bench.tasks.split_ahlmann_eltze.AE_COMPAT` (Ahlmann-Eltze
+    split): symbol aliases and exclusions that make the split equal the
+    reference split; it is a no-op for datasets without an entry.
     """
 
     model_config = ConfigDict(extra="forbid")
-    type: Literal["gears_simulation"] = "gears_simulation"
+    type: SplitType = "gears_simulation"
     seed: int = 1
     train_gene_set_size: float = Field(default=0.75, gt=0, lt=1)
     combo_seen2_train_frac: float = Field(default=0.75, gt=0, lt=1)
@@ -45,6 +56,15 @@ class BenchmarkConfig(BaseModel):
     in-package baselines are fitted on: ``"train_val"`` (default) folds the
     GEARS validation perturbations into training because the baselines have no
     tuned hyperparameters; ``"train"`` uses the GEARS train set only.
+    ``gene_selection`` picks the evaluated genes on training cells: ``"hvg"``
+    (default) the ``n_hvg`` most variable genes, ``"top_control_mean"`` the
+    ``n_hvg`` genes with the highest control mean; perturbation targets are
+    always added. ``ahlmann_eltze_metrics`` adds the paper's ``ae_l2`` and
+    ``ae_pearson_delta`` on the ``ahlmann_eltze_n_genes`` (paper: 1000) most
+    expressed control genes (:mod:`sc_fm_bench.metrics.ahlmann_eltze`); it
+    requires ``gene_selection="top_control_mean"`` and
+    ``n_hvg >= ahlmann_eltze_n_genes`` so that those genes are the dataset's,
+    not only the selected genes'.
     ``keep_celleval_artifacts`` keeps cell-eval's large differential
     expression tables (``pred_de.csv``, ``real_de.csv``); by default only the
     per-perturbation and aggregated tables are kept. ``run_de_recovery``
@@ -62,6 +82,9 @@ class BenchmarkConfig(BaseModel):
     seeds: list[int] = Field(default_factory=lambda: [0, 1, 2])
     fit_on: Literal["train", "train_val"] = "train_val"
     n_hvg: int = Field(default=5000, ge=10)
+    gene_selection: GeneSelection = "hvg"
+    ahlmann_eltze_metrics: bool = False
+    ahlmann_eltze_n_genes: int = Field(default=1000, ge=2)
     n_top_de: int = Field(default=20, ge=1)
     n_cells_per_perturbation: int = Field(default=100, ge=1)
     run_cell_eval: bool = False
@@ -89,6 +112,14 @@ class BenchmarkConfig(BaseModel):
             raise ValueError("Predictor names must be unique.")
         if not names:
             raise ValueError("At least one predictor is required.")
+        if self.ahlmann_eltze_metrics and (
+            self.gene_selection != "top_control_mean"
+            or self.n_hvg < self.ahlmann_eltze_n_genes
+        ):
+            raise ValueError(
+                "ahlmann_eltze_metrics needs gene_selection='top_control_mean' "
+                "and n_hvg >= ahlmann_eltze_n_genes."
+            )
         return self
 
 

@@ -11,6 +11,14 @@ is resumed on interruption, and verified by size and MD5 before use.
 | `norman2019` | `NormanWeissman2019_filtered.h5ad` | 698,680,199 | `c870e6967d91c017d9da827bab183cd6` | yes |
 | `replogle2022_rpe1` | `ReplogleWeissman2022_rpe1.h5ad` | 1,236,886,900 | `cc7f1ec50aeb3a3e1b4a6cfa713d80fa` | no |
 | `replogle2022_k562_essential` | `ReplogleWeissman2022_K562_essential.h5ad` | 1,546,729,675 | unknown (logged on first download) | no |
+| `norman2019_scfoundation` | `gse133344_k562gi_oe_pert227_84986_19264_withtotalcount.h5ad.zip` (figshare) | 614,079,631 | `f9c76065fafa43303dae3f80fe4587a8` | yes |
+
+`norman2019_scfoundation` is the exception to the scPerturb source: the
+scFoundation reprocessing of Norman et al. 2019 on figshare (article
+[24049200](https://doi.org/10.6084/m9.figshare.24049200) v3, file 44477939;
+no license stated on the record), the copy used by Ahlmann-Eltze, Huber &
+Anders (Nat Methods 2025). The zip holds one 2.18 GB `.h5ad`, extracted next
+to the archive on first use. See "norman2019_scfoundation" below.
 
 The two Replogle files use the same scPerturb harmoniser as Norman (`obs`
 column `perturbation`, control label `control`, combination separator `_`).
@@ -128,6 +136,44 @@ once):
 (and therefore pseudobulk profiles) come from scPerturb, not from GEARS'
 filtered copy.
 
+## norman2019_scfoundation (inspected)
+
+GEARS-format file (`obs["condition"]`: `ctrl`, `A+ctrl`, `A+B`), harmonised
+by `harmonize_gears_lognorm`: `.X` is kept as distributed (it is already
+log-normalised, there are no raw counts), so the prepared hand-off has no
+`layers["counts"]`.
+
+| | scPerturb `norman2019` | scFoundation copy |
+| --- | ---: | ---: |
+| cells | 111,445 | 84,986 |
+| control cells | 11,855 | 7,275 |
+| genes | 33,694 | 19,264 (scFoundation gene list) |
+| singles / doubles | 105 / 131 | 101 / 125 |
+| `.X` | raw UMI counts | `log1p(normalize_total 1e4)` |
+
+Checked against our scPerturb file (cells matched by barcode + `-gemgroup`):
+
+- **Cells.** 79,860 of the 84,986 cells are in scPerturb; perturbation labels
+  agree for every matched cell. The other 5,126 cells, and 31,585 scPerturb
+  cells, are only in one copy (different cell filtering, origin not
+  documented). The copy has 39% fewer control cells.
+- **Normalisation.** `.X` equals `log1p(1e4 * n_ig / sum over all 33,694
+  scPerturb genes)` restricted to the 19,264 genes, i.e. the same recipe as
+  ours, with library sizes over the full gene set (row sums of `expm1(X)` are
+  about 9,300, not 1e4). `obs["total_count"]` is not that library size (off by
+  up to 2,898 counts).
+- **Genes.** 18,092 symbols are shared. 1,172 scFoundation genes are absent
+  from scPerturb and almost always zero; scPerturb symbols outside the list
+  include older names (e.g. `ATP5A1`, renamed `ATP5F1A`), 73 of which are
+  among the 1,000 most expressed control genes on scPerturb. For 132 shared
+  symbols (e.g. `AMD1`, `AMDHD1`, `ARL13A`) the values differ from
+  scPerturb's for the same cells, consistent with columns shifted between
+  neighbouring names in the scFoundation copy; not investigated further, as
+  it is part of the data the paper used.
+- **Conditions.** The 10 extra scPerturb conditions all involve
+  `C19orf26`, `C3orf72`, `ELMSAN1` or `KIAA1804`; the doubles of both copies
+  have the same gene order (e.g. `CEBPE+CEBPB`).
+
 ## Gene selection
 
 `n_hvg` genes (default 5,000) are selected per split on **training cells only**
@@ -138,6 +184,11 @@ zero-mean genes are excluded). All perturbation target genes present in `var`
 are forced in first; remaining slots are filled by rank. On Norman with the
 default split this yields 5,000 genes with 100 forced targets (102 targets
 are in `var`; `IER5L` and `RHOXF2` belong only to excluded perturbations).
+
+`gene_selection: top_control_mean` (Ahlmann-Eltze protocol) keeps instead the
+`n_hvg` genes with the highest mean in control cells (stable sort, so ties
+keep column order), plus all perturbation targets. Control cells are training
+cells in every split, so this uses no held-out data.
 
 ## Memory
 

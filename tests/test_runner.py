@@ -7,6 +7,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 
 from sc_fm_bench import compute, runner
 from sc_fm_bench.configs import BenchmarkConfig, PredictorSpec
@@ -519,3 +520,138 @@ def test_evaluate_external_scores_predicted_means(
     nonfinite.to_parquet(bad)
     with pytest.raises(ValueError, match="non-finite"):
         runner.load_predicted_means(bad, prepared)
+
+
+@pytest.fixture()
+def ae_config(synthetic_config: BenchmarkConfig) -> BenchmarkConfig:
+    """Synthetic config with the Ahlmann-Eltze split and metrics."""
+    return BenchmarkConfig.model_validate(
+        {
+            **synthetic_config.model_dump(),
+            "split": {"type": "ahlmann_eltze_double", "vary_with_seed": True},
+            "seeds": [1, 2, 3],
+            "predictors": ["no_change", "additive"],
+            "gene_selection": "top_control_mean",
+            "n_hvg": 20,
+            "ahlmann_eltze_metrics": True,
+            "ahlmann_eltze_n_genes": 20,
+            "run_de_recovery": False,
+        }
+    )
+
+
+def test_ahlmann_eltze_protocol_end_to_end(ae_config: BenchmarkConfig) -> None:
+    """Held-out doubles are scored with the paper's metrics per split seed."""
+    results = runner.run_benchmark(ae_config)
+    assert {r.split_seed for r in results} == {1, 2, 3}
+    for result in results:
+        assert result.split_type == "ahlmann_eltze_double"
+        assert set(result.n_perturbations) == {"all", "ae_test", "ae_val"}
+    by_name = {r.predictor: r for r in results if r.seed == 1}
+    additive = by_name["additive"].metrics["all"]
+    no_change = by_name["no_change"].metrics["all"]
+    assert additive["ae_l2"] is not None and no_change["ae_l2"] is not None
+    assert additive["ae_l2"] < no_change["ae_l2"]
+    assert no_change["ae_pearson_delta"] is None
+    prepared = runner.prepare(ae_config, 1)
+    assert prepared.split.val == []
+    assert all("+" in label for label in prepared.split.test)
+    singles = {label for label in prepared.train_means.index if "+" not in label}
+    assert len(singles) == 16
+    directory = runner.prepared_dir(ae_config, 1)
+    assert directory.name == "ahlmann_eltze_double_seed1_topmean20"
+    payload = json.loads((directory / runner.SPLIT_JSON).read_text())
+    assert payload["split_type"] == "ahlmann_eltze_double"
+    assert set(payload["test_subgroup"].values()) == {"ae_test", "ae_val"}
+
+
+def test_ahlmann_eltze_compat_and_gene_selection(
+    ae_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AE_COMPAT is used for the AE split; top-mean genes come from control."""
+    from sc_fm_bench.tasks.split_gears import GearsCompat
+
+    monkeypatch.setitem(
+        runner.AE_COMPAT,
+        "synthetic",
+        GearsCompat(excluded_genes=frozenset({"TG00"})),
+    )
+    assert runner.gears_compat_for(ae_config) is runner.AE_COMPAT["synthetic"]
+    assert runner.prepared_dir(ae_config, 2).name.endswith("_aecompat")
+    prepared = runner.prepare(ae_config, 2, use_cache=False, write_cache=False)
+    assert "TG00" in prepared.split.excluded
+    labels = prepared.adata.obs["perturbation"].astype(str)
+    assert not labels.str.contains("TG00").any()
+    control = prepared.control_mean
+    others = control.drop([g for g in control.index if g.startswith("TG")])
+    raw = runner.load_raw(ae_config)
+    assert len(prepared.genes) >= 20
+    assert set(others.index) <= set(raw.var_names)
+
+
+def test_prenormalized_dataset_matches_counts(
+    synthetic_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log-normalised (GEARS-format) copy prepares to the same expression."""
+    from sc_fm_bench.data.harmonize import harmonize_gears_lognorm
+    from sc_fm_bench.data.preprocess import library_sizes, normalize_log1p
+    from sc_fm_bench.data.synthetic import make_synthetic_perturbation_data
+
+    config = synthetic_config.model_copy(
+        update={"gene_selection": "top_control_mean", "n_hvg": 30}
+    )
+    expected = runner.prepare(config, use_cache=False, write_cache=False)
+    source = make_synthetic_perturbation_data()
+    counts = sp.csr_matrix(source.X, dtype=np.float32)
+    lognorm = normalize_log1p(counts, totals=library_sizes(counts))
+
+    def gears(label: str) -> str:
+        if label == "control":
+            return "ctrl"
+        genes = label.split("_")
+        return "+".join(genes) if len(genes) == 2 else f"{label}+ctrl"
+
+    obs = pd.DataFrame(
+        {"condition": [gears(str(x)) for x in source.obs["perturbation"]]},
+        index=source.obs_names,
+    )
+    gears_copy = harmonize_gears_lognorm(
+        ad.AnnData(X=lognorm, obs=obs, var=source.var.copy())
+    )
+    monkeypatch.setattr(runner, "load_raw", lambda _: gears_copy)
+    got = runner.prepare(config, use_cache=False, write_cache=False)
+    assert got.genes == expected.genes
+    assert got.split.test == expected.split.test
+    np.testing.assert_allclose(
+        got.adata.X.toarray(), expected.adata.X.toarray(), rtol=1e-6
+    )
+    assert runner.COUNTS_LAYER not in got.adata.layers
+
+
+def test_new_config_fields_keep_old_hashes(synthetic_config: BenchmarkConfig) -> None:
+    """Configs without the new fields hash as before; changing them changes it."""
+    import hashlib
+
+    payload = synthetic_config.model_dump(
+        mode="json",
+        exclude={
+            "output_dir",
+            "prepared_dir",
+            "keep_celleval_artifacts",
+            *runner.HASH_OPTIONAL_DEFAULTS,
+        },
+    )
+    old = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    assert runner.config_hash(synthetic_config) == old[: runner.CONFIG_HASH_LENGTH]
+    changed = synthetic_config.model_copy(update={"gene_selection": "top_control_mean"})
+    assert runner.config_hash(changed) != runner.config_hash(synthetic_config)
+
+
+def test_score_predictions_adds_ae_metrics(synthetic_config: BenchmarkConfig) -> None:
+    """ae_* columns appear only when requested."""
+    prepared = runner.prepare(synthetic_config)
+    pred = prepared.test_truth
+    plain = runner.score_predictions(prepared, pred)
+    assert "ae_l2" not in plain.columns
+    scored = runner.score_predictions(prepared, pred, ae_n_genes=10)
+    assert np.allclose(scored["ae_l2"], 0.0)

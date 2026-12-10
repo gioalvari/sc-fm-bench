@@ -51,7 +51,35 @@ def test_unknown_fields_and_split_types_are_rejected() -> None:
         BenchmarkConfig.model_validate({"dataset": "x", "split": {"type": "random"}})
 
 
-@pytest.mark.parametrize("name", ["norman2019-baselines.yaml", "synthetic-smoke.yaml"])
+def test_ahlmann_eltze_metrics_need_top_control_mean_genes() -> None:
+    """The paper's metrics need a gene set that contains its top genes."""
+    base = {"dataset": "x", "ahlmann_eltze_metrics": True}
+    with pytest.raises(ValidationError, match="top_control_mean"):
+        BenchmarkConfig.model_validate(base)
+    with pytest.raises(ValidationError, match="n_hvg"):
+        BenchmarkConfig.model_validate(
+            {**base, "gene_selection": "top_control_mean", "n_hvg": 999}
+        )
+    config = BenchmarkConfig.model_validate(
+        {
+            **base,
+            "gene_selection": "top_control_mean",
+            "n_hvg": 1000,
+            "split": {"type": "ahlmann_eltze_double"},
+        }
+    )
+    assert config.split.type == "ahlmann_eltze_double"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "norman2019-baselines.yaml",
+        "synthetic-smoke.yaml",
+        "norman2019-ahlmann-eltze.yaml",
+        "norman2019-ahlmann-eltze-scperturb.yaml",
+    ],
+)
 def test_shipped_configs_load(name: str) -> None:
     """Every shipped YAML config validates."""
     config = load_config(CONFIG_DIR / name)

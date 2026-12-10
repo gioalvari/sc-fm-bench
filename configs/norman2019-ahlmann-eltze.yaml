@@ -1,0 +1,35 @@
+# Norman et al. 2019 double perturbations, protocol of Ahlmann-Eltze, Huber &
+# Anders (Nat Methods 2025): the scFoundation copy of the data (figshare file
+# 44477939, the copy the paper used), all singles and half of the doubles for
+# training, the other half held out (paper "test" + "val", both scored),
+# split seeds 1-5, L2 and Pearson delta on the 1000 most expressed control
+# genes. See docs/METHODS.md ("Ahlmann-Eltze double-perturbation protocol").
+schema_version: "2"
+dataset: norman2019_scfoundation
+split:
+  type: ahlmann_eltze_double
+  seed: 1
+  vary_with_seed: true
+  # Drop the conditions the paper's GEARS 0.0.2 fork drops (IER5L), so the
+  # split equals the paper's (verified against its Source Data).
+  gears_compat: true
+predictors:
+  # In the paper (benchmark/submission/run_perturbation_benchmark.R L64-75).
+  - no_change
+  - additive
+  # Not run on doubles in the paper; added for reference.
+  - train_mean
+  - linear
+seeds: [1, 2, 3, 4, 5]
+fit_on: train_val
+# Top-1000 control-mean genes plus perturbation targets: contains the
+# paper's gene set, which ahlmann_eltze_metrics re-derives from the control
+# mean.
+gene_selection: top_control_mean
+n_hvg: 1000
+ahlmann_eltze_metrics: true
+ahlmann_eltze_n_genes: 1000
+n_top_de: 20
+run_cell_eval: false
+output_dir: results
+prepared_dir: data/prepared

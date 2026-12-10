@@ -2,7 +2,9 @@
 
 import hashlib
 import os
+import shutil
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
@@ -198,3 +200,67 @@ def download_dataset(key: str, root: Path | None = None) -> Path:
     """
     spec = get_dataset_spec(key)
     return download_file(spec, dataset_path(key, root))
+
+
+def extracted_path(key: str, root: Path | None = None) -> Path:
+    """Return the local path of a dataset's ``.h5ad`` file.
+
+    Parameters
+    ----------
+    key
+        Registry key.
+    root
+        Cache directory; defaults to :func:`data_dir`.
+
+    Returns
+    -------
+    pathlib.Path
+        :func:`dataset_path` for plain files; for zip archives the member's
+        file name next to the archive.
+    """
+    spec = get_dataset_spec(key)
+    if spec.archive_member is None:
+        return dataset_path(key, root)
+    return (root or data_dir()) / Path(spec.archive_member).name
+
+
+def extract_member(key: str, root: Path | None = None) -> Path:
+    """Extract the ``.h5ad`` member of a zipped dataset if not done yet.
+
+    The member is streamed to ``<name>.part`` and renamed when complete, so an
+    interrupted extraction is redone rather than read half-written.
+
+    Parameters
+    ----------
+    key
+        Registry key of a dataset with ``archive_member`` set.
+    root
+        Cache directory; defaults to :func:`data_dir`.
+
+    Returns
+    -------
+    pathlib.Path
+        Path of the extracted file (:func:`extracted_path`).
+
+    Raises
+    ------
+    ValueError
+        If the dataset is not an archive.
+    """
+    spec = get_dataset_spec(key)
+    if spec.archive_member is None:
+        raise ValueError(f"Dataset {key!r} is not a zip archive")
+    target = extracted_path(key, root)
+    if target.is_file():
+        return target
+    archive = dataset_path(key, root)
+    partial = target.with_name(target.name + ".part")
+    logger.info("Extracting %s from %s", spec.archive_member, archive)
+    with (
+        zipfile.ZipFile(archive) as bundle,
+        bundle.open(spec.archive_member) as source,
+        partial.open("wb") as handle,
+    ):
+        shutil.copyfileobj(source, handle, CHUNK_SIZE)
+    partial.replace(target)
+    return target

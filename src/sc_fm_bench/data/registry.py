@@ -1,7 +1,10 @@
 """Registry of public perturbation datasets used by the audit.
 
-All files come from the scPerturb harmonised collection on Zenodo
-(record 13350497, version 1.4, CC-BY-4.0).
+Most files come from the scPerturb harmonised collection on Zenodo
+(record 13350497, version 1.4, CC-BY-4.0). ``norman2019_scfoundation`` is the
+scFoundation reprocessing of Norman et al. 2019 on figshare (article
+24049200, file 44477939), the copy used by Ahlmann-Eltze, Huber & Anders
+(Nat Methods 2025, "Data availability").
 """
 
 from dataclasses import dataclass
@@ -9,6 +12,10 @@ from dataclasses import dataclass
 ZENODO_RECORD = "13350497"
 ZENODO_URL_TEMPLATE = "https://zenodo.org/api/records/{record}/files/{name}/content"
 SCPERTURB_LICENSE = "CC-BY-4.0"
+SCFOUNDATION_FIGSHARE_ARTICLE = "figshare:24049200"
+SCFOUNDATION_NORMAN_ZIP = (
+    "gse133344_k562gi_oe_pert227_84986_19264_withtotalcount.h5ad.zip"
+)
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,9 @@ class DatasetSpec:
         SPDX license identifier of the data.
     download_url
         Explicit URL for files not hosted in the scPerturb Zenodo record.
+    archive_member
+        Path of the ``.h5ad`` inside ``filename`` when the download is a zip
+        archive; the member is extracted next to the archive on first use.
     """
 
     key: str
@@ -44,6 +54,7 @@ class DatasetSpec:
     record: str = ZENODO_RECORD
     license: str = SCPERTURB_LICENSE
     download_url: str | None = None
+    archive_member: str | None = None
 
     @property
     def url(self) -> str:
@@ -77,6 +88,22 @@ DATASETS: dict[str, DatasetSpec] = {
             size_bytes=1_546_729_675,
             md5=None,
             description="Replogle et al. 2022, K562 essential-gene CRISPRi.",
+        ),
+        DatasetSpec(
+            key="norman2019_scfoundation",
+            filename=SCFOUNDATION_NORMAN_ZIP,
+            size_bytes=614_079_631,
+            md5="f9c76065fafa43303dae3f80fe4587a8",
+            description="Norman et al. 2019 as reprocessed by scFoundation (GEARS "
+            "format, log-normalised, 19,264 genes); the copy used by "
+            "Ahlmann-Eltze, Huber & Anders (Nat Methods 2025).",
+            record=SCFOUNDATION_FIGSHARE_ARTICLE,
+            license="not stated on the figshare record",
+            download_url="https://ndownloader.figshare.com/files/44477939",
+            archive_member=(
+                "scFoundation/GEARS/data/"
+                "gse133344_k562gi_oe_pert227_84986_19264_withtotalcount.h5ad"
+            ),
         ),
     )
 }

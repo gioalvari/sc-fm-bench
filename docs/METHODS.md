@@ -6,7 +6,8 @@ research questions) and `docs/PREDICTION_CONTRACT.md` (file formats).
 
 Notation used throughout:
 
-- $G$: number of measured genes (5,000 highly variable genes by default).
+- $G$: number of measured genes (5,000 highly variable genes by default;
+  §6 uses the 1,000 most expressed control genes plus targets).
 - $\tilde x_i \in \mathbb{R}^G$: log-normalised profile of cell $i$.
 - $y_p \in \mathbb{R}^G$: mean profile (pseudobulk) of perturbation $p$.
 - $\bar c \in \mathbb{R}^G$: mean profile of the control cells.
@@ -92,6 +93,28 @@ $10^{-8}$. The model scores below `train_mean` on some unseen singles because th
 PCA is centred per condition rather than per gene, so highly expressed target
 genes (CKS1B, SET, NCL) receive very large embeddings. This is a property of the
 reference model, not a bug.
+
+### Linear model with scGPT embeddings
+
+Following Ahlmann-Eltze, Huber & Anders (2025; `run_linear_pretrained_model.R`,
+arm `lpm_scgptGeneEmb` in `run_perturbation_benchmark.R:35`), we refit the
+bilinear ridge model $Y - b \approx \mathbf{G} K P$ of the `linear` baseline with a
+pretrained gene embedding. scGPT's data-independent gene encoder output,
+`LayerNorm(token embedding)` of the `scGPT_human` checkpoint (512 dimensions,
+`extract_gene_embedding_scgpt.py:103-112`), replaces the PCA gene embedding
+$\mathbf{G}$, while the perturbation embedding $P$ remains the PCA embedding of the
+target gene (`linear_scgpt_gene`). Two extensions that are not paper arms use
+the scGPT embedding of the target gene as $P$ with a PCA $\mathbf{G}$
+(`linear_scgpt_pert`) or on both sides (`linear_scgpt_both`). Centring, the
+zero-embedding control condition, `pca_dim = 10` and the ridge penalty 0.1 on
+both sides are unchanged. Embeddings are used without rescaling. Genes without
+an scGPT token (about 10% of the 5,000 HVGs, 3.3% of top-20 DE genes) receive a
+zero row in $\mathbf{G}$, which predicts them as the mean training change; the
+reference leaves them unpredicted. Combinations use $p_{A+B} = p_A + p_B$ as for
+`linear`. The embedding export (4.8 CPU s, once) and scGPT pretraining are not
+part of our fit cost (< 1 CPU s per seed). In the paper the linear arms run only
+on single-perturbation datasets (Adamson, Replogle K562/RPE1); on Norman this is
+our extension.
 
 ## 4. GEARS (Roohani, Huang & Leskovec, Nat Biotechnol 2023)
 
@@ -248,3 +271,80 @@ comparable and is shown as `n/c`.
 **Uncertainty.** Each metric is averaged per subgroup, then summarised as the
 mean over seeds with a 95% bootstrap interval. With three seeds the interval is
 indicative only.
+
+## 6. Second protocol: Ahlmann-Eltze double perturbations
+
+Ahlmann-Eltze, Huber & Anders (Nat Methods 22, 1657, 2025) benchmark
+double-perturbation prediction on Norman with a protocol different from §2.
+`split.type: ahlmann_eltze_double` is a port of their code
+(`const-ae/linear_perturbation_prediction-Paper`; line numbers below), run
+with `configs/norman2019-ahlmann-eltze.yaml` (their data copy) and
+`configs/norman2019-ahlmann-eltze-scperturb.yaml` (ours).
+
+**Data.** The paper uses the scFoundation reprocessing of Norman
+(`norman_from_scfoundation`, figshare file 44477939;
+`benchmark/src/prepare_perturbation_data.py` L42-64), registered here as
+`norman2019_scfoundation`: 84,986 cells x 19,264 genes, already
+log-normalised and used as distributed. Differences from our scPerturb copy
+are in `docs/DATASETS.md`.
+
+**Split** (`tasks/split_ahlmann_eltze.py`, `prepare_perturbation_data.py`
+L100-115). With $D$ the sorted list of double conditions and one
+`RandomState(seed)` stream:
+
+- **train**: control, every single perturbation, and $\lfloor |D|/2 \rfloor$
+  doubles drawn without replacement;
+- **test**: half (floor) of the remaining doubles, a second draw;
+- **val** (`double_holdout`): the rest.
+
+Seeds 1-5 (`benchmark/submission/run_perturbation_benchmark.R` L92). Both
+`test` and `val` are scored (`notebooks/double_perturbation_analysis.Rmd`
+L171-172), so here all held-out doubles are test perturbations, with
+subgroups `ae_test` / `ae_val`, and `val` is empty (no baseline fits on an
+evaluated perturbation). The doubles are drawn from the sorted *GEARS
+condition strings* in the source gene order (`CEBPE+CEBPB`), so labels keep
+the source orientation.
+
+Before splitting, the paper's GEARS 0.0.2 fork drops conditions whose genes
+are outside its GO graph. The code does not show which; from the paper's
+Source Data (`suppl-pearson_delta_performance.xlsx`, Panel A, held-out sets
+of all 5 seeds) the split is reproduced exactly when the only excluded double
+is `LYL1+IER5L`, so `split.gears_compat` drops every condition with `IER5L`
+(`AE_COMPAT`). That leaves 100 singles and 124 doubles: 62 train, 31 test,
+31 val per seed. On scPerturb, also dropping the conditions with
+`C19orf26`, `C3orf72`, `ELMSAN1` or `KIAA1804` (absent from the scFoundation
+copy) leaves the same 124 doubles in the same orientation, and the split
+again equals the paper's for all 5 seeds.
+
+**Genes.** `gene_selection: top_control_mean`: the 1,000 genes with the
+highest control mean plus the perturbation targets (1,093 genes on Norman).
+
+**Metrics** (`metrics/ahlmann_eltze.py`, `double_perturbation_analysis.Rmd`
+L103-143). Let $\mathcal G$ be the 1,000 genes with the highest control mean
+$\bar c_g$ (ties in gene order, R `ties = "first"`), computed over all genes
+of the dataset (hence `n_hvg >= 1000` above). For each held-out double $p$:
+
+$$
+L_2(p) = \sqrt{\sum_{g \in \mathcal G} (\hat y_{pg} - y_{pg})^2},\qquad
+r^{\text{AE}}_p = \operatorname{corr}_{g \in \mathcal G}\left(\hat y_{pg} - \bar c_g,\; y_{pg} - \bar c_g\right),
+$$
+
+on pseudobulks of the log-normalised expression
+(`run_ground_truth_for_combinatorial_perturbations.py` L39-41). They are
+reported as `ae_l2` and `ae_pearson_delta` next to the metrics of §5 (which
+are computed on all 1,093 selected genes). The published value is the mean
+over the 62 held-out doubles of all 5 splits (310 values); every split has
+62, so it equals our mean over seeds. We report the paper's `test` doubles
+alone (subgroup `ae_test`, 31 per split) as the primary comparison and the
+pooled value (`all`) as secondary. $L_2$ is the Euclidean distance (with the
+square root, L142), matching the Source Data `l2` column. For `no_change`,
+$\hat y_p - \bar c = 0$ and $r^{\text{AE}}_p$ is undefined (NA in the
+paper).
+
+**Predictors.** The paper runs `no_change` and `additive` (its
+`run_additive_model.py`; all singles are training perturbations here, so our
+`additive` is the same model) and the deep models on doubles; its linear
+model is run only on single-perturbation data (`run_perturbation_benchmark.R`
+L56-75: no `linear_pretrained_model_prediction` job for doubles). We add
+`train_mean` and `linear` (`combo_strategy: sum_embeddings`, default) for
+reference.

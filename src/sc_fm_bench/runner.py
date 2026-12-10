@@ -3,9 +3,12 @@
 Pipeline per split seed (:func:`prepare`):
 
 1. load and harmonise the dataset (labels, ``log1p(normalize_total 1e4)``);
-2. GEARS ``simulation`` split (:mod:`sc_fm_bench.tasks.split_gears`);
-3. HVG selection on training cells only (control + train perturbations),
-   forcing perturbation target genes present in ``var``;
+2. GEARS ``simulation`` split (:mod:`sc_fm_bench.tasks.split_gears`) or the
+   Ahlmann-Eltze et al. double-perturbation split
+   (:mod:`sc_fm_bench.tasks.split_ahlmann_eltze`);
+3. gene selection on training cells only: HVGs (control + train
+   perturbations) or the most expressed control genes, forcing perturbation
+   target genes present in ``var``;
 4. pseudobulk means; top-k DE genes per test perturbation computed from
    held-out ground truth versus control (evaluation-only weighting, identical
    for every model).
@@ -21,6 +24,7 @@ data (:func:`real_de_cache_path`), shared by DE recovery and cell-eval.
 import hashlib
 import inspect
 import json
+import re
 import shutil
 import time
 from collections.abc import Mapping, Sequence
@@ -52,8 +56,14 @@ from sc_fm_bench.data.harmonize import (
     load_dataset,
 )
 from sc_fm_bench.data.labels import CONTROL_LABEL, is_combo, label_genes
-from sc_fm_bench.data.preprocess import normalize_log1p, pseudobulk, select_hvgs
+from sc_fm_bench.data.preprocess import (
+    normalize_log1p,
+    pseudobulk,
+    select_hvgs,
+    select_top_mean_genes,
+)
 from sc_fm_bench.logging import get_logger
+from sc_fm_bench.metrics.ahlmann_eltze import ahlmann_eltze_metrics
 from sc_fm_bench.metrics.celleval import real_de_table, run_cell_eval
 from sc_fm_bench.metrics.de_recovery import de_recovery_at_matched_size, real_de_sets
 from sc_fm_bench.metrics.perturbation import per_perturbation_metrics, top_k_de_genes
@@ -66,6 +76,7 @@ from sc_fm_bench.metrics.systema import (
 from sc_fm_bench.models.cells import synthesize_cells
 from sc_fm_bench.models.predictors import PREDICTORS, get_predictor
 from sc_fm_bench.results.schema import ALL_SUBGROUP, BenchmarkResult, ComputeRecord
+from sc_fm_bench.tasks.split_ahlmann_eltze import AE_COMPAT, ahlmann_eltze_split
 from sc_fm_bench.tasks.split_gears import (
     EXCLUDED,
     GEARS_COMPAT,
@@ -86,7 +97,18 @@ HEADLINE_METRICS = (
     "de_overlap_at_k",
     "de_average_precision",
 )
-SCPERTURB_SEPARATOR = "_"
+# Source combo separators: scPerturb "A_B", GEARS "A+B" / "A+ctrl" (the
+# Ahlmann-Eltze notebook splits on the same pattern, "[+_]").
+RAW_SEPARATOR_PATTERN = re.compile(r"[+_]")
+RAW_CONTROL_TOKEN = "ctrl"
+AE_SPLIT = "ahlmann_eltze_double"
+# Config fields added after results were recorded: left out of the hash while
+# at their defaults so that existing configs keep their hash.
+HASH_OPTIONAL_DEFAULTS: dict[str, object] = {
+    "gene_selection": "hvg",
+    "ahlmann_eltze_metrics": False,
+    "ahlmann_eltze_n_genes": 1000,
+}
 ALL_COMMON_SUBGROUP = "all_common"
 CELL_EVAL_KEEP = frozenset({"results.csv", "agg_results.csv"})
 RUN_ID_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
@@ -145,6 +167,8 @@ class PreparedData:
         lazily by :func:`real_de_genes`; ``None`` until computed.
     real_de_note
         Why ``real_de`` could not be computed, if it failed.
+    split_type
+        ``config.split.type`` the split was made with.
     """
 
     dataset: str
@@ -157,6 +181,7 @@ class PreparedData:
     top_de: dict[str, list[str]]
     real_de: dict[str, list[str]] | None = None
     real_de_note: str | None = None
+    split_type: str = "gears_simulation"
 
     @property
     def genes(self) -> list[str]:
@@ -230,12 +255,19 @@ def prepared_dir(config: BenchmarkConfig, split_seed: int) -> Path:
         Directory under ``config.prepared_dir``.
     """
     split = config.split
-    name = (
-        f"{split.type}_seed{split_seed}_genes{split.train_gene_set_size}"
-        f"_combo{split.combo_seen2_train_frac}_hvg{config.n_hvg}"
-    )
+    if split.type == AE_SPLIT:
+        name = f"{split.type}_seed{split_seed}"
+    else:
+        name = (
+            f"{split.type}_seed{split_seed}_genes{split.train_gene_set_size}"
+            f"_combo{split.combo_seen2_train_frac}"
+        )
+    if config.gene_selection == "hvg":
+        name += f"_hvg{config.n_hvg}"
+    else:
+        name += f"_topmean{config.n_hvg}"
     if gears_compat_for(config) is not None:
-        name += "_gearscompat"
+        name += "_aecompat" if split.type == AE_SPLIT else "_gearscompat"
     return config.prepared_dir / config.dataset / name
 
 
@@ -273,19 +305,23 @@ def gears_compat_for(config: BenchmarkConfig) -> GearsCompat | None:
     Returns
     -------
     GearsCompat or None
-        The dataset's :data:`GEARS_COMPAT` entry when
-        ``split.gears_compat`` is true, else ``None``.
+        The dataset's :data:`GEARS_COMPAT` entry (or :data:`AE_COMPAT` entry
+        for the Ahlmann-Eltze split) when ``split.gears_compat`` is true,
+        else ``None``.
     """
     if not config.split.gears_compat:
         return None
-    return GEARS_COMPAT.get(config.dataset)
+    table = AE_COMPAT if config.split.type == AE_SPLIT else GEARS_COMPAT
+    return table.get(config.dataset)
 
 
 def config_hash(config: BenchmarkConfig) -> str:
     """Return a short, stable hash of the scientific configuration.
 
     Output and cache locations and the cell-eval artifact flag are ignored,
-    so moving a run does not change its hash.
+    so moving a run does not change its hash; fields in
+    :data:`HASH_OPTIONAL_DEFAULTS` are ignored while at their default, so
+    configs written before they existed keep their hash.
 
     Parameters
     ----------
@@ -301,6 +337,9 @@ def config_hash(config: BenchmarkConfig) -> str:
         mode="json",
         exclude={"output_dir", "prepared_dir", "keep_celleval_artifacts"},
     )
+    for key, default in HASH_OPTIONAL_DEFAULTS.items():
+        if payload.get(key) == default:
+            payload.pop(key)
     text = json.dumps(payload, sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:CONFIG_HASH_LENGTH]
 
@@ -337,10 +376,52 @@ def _orientation(obs: pd.DataFrame) -> dict[str, list[str]]:
         return {}
     pairs = obs[[PERTURBATION_COL, RAW_PERTURBATION_COL]].drop_duplicates()
     return {
-        str(label): str(raw).split(SCPERTURB_SEPARATOR)
+        str(label): [
+            gene
+            for gene in RAW_SEPARATOR_PATTERN.split(str(raw))
+            if gene and gene != RAW_CONTROL_TOKEN
+        ]
         for label, raw in pairs.itertuples(index=False)
         if is_combo(str(label))
     }
+
+
+def make_split(
+    config: BenchmarkConfig, labels: Sequence[str], seed: int, obs: pd.DataFrame
+) -> PerturbationSplit:
+    """Split the perturbations of one dataset as ``config.split.type`` says.
+
+    Parameters
+    ----------
+    config
+        Benchmark configuration.
+    labels
+        Unique package labels.
+    seed
+        Split seed.
+    obs
+        Cell metadata (source combo orientation).
+
+    Returns
+    -------
+    PerturbationSplit
+        GEARS simulation split or Ahlmann-Eltze double-perturbation split.
+    """
+    if config.split.type == AE_SPLIT:
+        return ahlmann_eltze_split(
+            labels,
+            seed=seed,
+            orientation=_orientation(obs),
+            compat=gears_compat_for(config),
+        )
+    return simulation_split(
+        labels,
+        seed=seed,
+        train_gene_set_size=config.split.train_gene_set_size,
+        combo_seen2_train_frac=config.split.combo_seen2_train_frac,
+        orientation=_orientation(obs),
+        compat=gears_compat_for(config),
+    )
 
 
 def _split_from_json(payload: Mapping[str, Any]) -> PerturbationSplit:
@@ -383,6 +464,7 @@ def _finish(
         ),
         test_truth=means.loc[split.test],
         top_de=top_de,
+        split_type=config.split.type,
     )
 
 
@@ -443,17 +525,10 @@ def prepare(
         return _finish(cached, _split_from_json(payload), config, seed)
     full = load_raw(config) if raw is None else raw
     labels = full.obs[PERTURBATION_COL].astype(str)
-    split = simulation_split(
-        labels.unique().tolist(),
-        seed=seed,
-        train_gene_set_size=config.split.train_gene_set_size,
-        combo_seen2_train_frac=config.split.combo_seen2_train_frac,
-        orientation=_orientation(full.obs),
-        compat=gears_compat_for(config),
-    )
+    split = make_split(config, labels.unique().tolist(), seed, full.obs)
     if split.excluded:
         logger.info(
-            "Excluding %d perturbations absent from GEARS' Norman data: %s",
+            "Excluding %d perturbations absent from the reference data: %s",
             len(split.excluded),
             split.excluded,
         )
@@ -471,27 +546,40 @@ def prepare(
     }
     # Pass a row mask instead of slicing and normalise on the fly: neither a
     # row-subset copy nor a log-normalised copy of all genes is created.
-    totals = full.obs[TOTAL_COUNTS_COL].to_numpy(dtype=np.float64)
-    genes = select_hvgs(
+    # Datasets distributed log-normalised (no counts) are used as they are.
+    x_is_counts = bool(full.uns.get("x_is_counts", True))
+    totals = (
+        full.obs[TOTAL_COUNTS_COL].to_numpy(dtype=np.float64) if x_is_counts else None
+    )
+    if config.gene_selection == "top_control_mean":
+        selector = select_top_mean_genes
+        select_mask = (labels == CONTROL_LABEL).to_numpy()
+    else:
+        selector = select_hvgs
+        select_mask = train_mask
+    genes = selector(
         full.X,
         full.var_names.tolist(),
         config.n_hvg,
         sorted(targets),
-        row_mask=train_mask,
+        row_mask=select_mask,
         counts_totals=totals,
     )
     cells = np.flatnonzero(keep_cells)
     gene_index = full.var_names.get_indexer(genes)
-    counts = sp.csr_matrix(full.X[:, gene_index], dtype=np.float32)[cells]
+    subset = sp.csr_matrix(full.X[:, gene_index], dtype=np.float32)[cells]
     obs = full.obs.iloc[cells].copy()
     var = full.var.iloc[gene_index].copy()
     del full, raw
-    adata = ad.AnnData(
-        X=normalize_log1p(counts, totals=totals[cells]),
-        obs=obs,
-        var=var,
-        layers={COUNTS_LAYER: counts},
-    )
+    if totals is not None:
+        adata = ad.AnnData(
+            X=normalize_log1p(subset, totals=totals[cells]),
+            obs=obs,
+            var=var,
+            layers={COUNTS_LAYER: subset},
+        )
+    else:
+        adata = ad.AnnData(X=subset, obs=obs, var=var)
     adata.uns["dataset"] = config.dataset
     adata.uns["split_seed"] = seed
     prepared = _finish(adata, split, config, seed)
@@ -527,7 +615,7 @@ def write_prepared(prepared: PreparedData, directory: Path) -> None:
     adata.write_h5ad(directory / PREPARED_H5AD, compression="gzip")
     payload = {
         "dataset": prepared.dataset,
-        "split_type": "gears_simulation",
+        "split_type": prepared.split_type,
         "split_seed": prepared.split_seed,
         "train": prepared.split.train,
         "val": prepared.split.val,
@@ -580,6 +668,7 @@ def score_predictions(
     prepared: PreparedData,
     pred_means: pd.DataFrame,
     real_de: Mapping[str, Sequence[str]] | None = None,
+    ae_n_genes: int | None = None,
 ) -> pd.DataFrame:
     """Compute per-perturbation metrics for predicted test pseudobulks.
 
@@ -592,6 +681,10 @@ def score_predictions(
     real_de
         Real DE genes per test perturbation (:func:`real_de_genes`); when
         given, DE recovery at matched size is added.
+    ae_n_genes
+        When given, the Ahlmann-Eltze et al. ``ae_l2`` and
+        ``ae_pearson_delta`` on the ``ae_n_genes`` most expressed control
+        genes are added (:func:`ahlmann_eltze_metrics`).
 
     Returns
     -------
@@ -613,6 +706,10 @@ def score_predictions(
     if real_de is not None:
         recovery = de_recovery_at_matched_size(pred, prepared.control_mean, real_de)
         parts.append(recovery.rename(columns=DE_RECOVERY_METRICS))
+    if ae_n_genes is not None:
+        parts.append(
+            ahlmann_eltze_metrics(pred, truth, prepared.control_mean, ae_n_genes)
+        )
     frame = pd.concat(parts, axis=1)
     frame.insert(
         0, SUBGROUP_COL, [prepared.split.test_subgroup[p] for p in frame.index]
@@ -802,6 +899,12 @@ def _cell_eval(
     return _cell_eval_summary(agg), []
 
 
+def _ae_n_genes(config: BenchmarkConfig) -> int | None:
+    if not config.ahlmann_eltze_metrics:
+        return None
+    return config.ahlmann_eltze_n_genes
+
+
 def _predictor_kwargs(spec: PredictorSpec, seed: int) -> dict[str, Any]:
     kwargs = dict(spec.kwargs)
     predictor_cls = PREDICTORS.get(spec.name)
@@ -873,7 +976,7 @@ def run_predictor(
     with timed() as predict_time:
         pred = predictor.predict(prepared.test_labels)
     real_de, notes = real_de_genes(prepared, config)
-    frame = score_predictions(prepared, pred, real_de)
+    frame = score_predictions(prepared, pred, real_de, _ae_n_genes(config))
     metrics, counts, n_defined = aggregate_by_subgroup(frame)
     directory = _run_dir(config, run_id, spec.name)
     cell_eval: dict[str, float | None] = {}
@@ -1134,7 +1237,7 @@ def evaluate_external(
             raise ValueError("Predicted means need cell_level_model: false")
         pred = load_predicted_means(means, prepared)
     real_de, de_notes = real_de_genes(prepared, config)
-    frame = score_predictions(prepared, pred, real_de)
+    frame = score_predictions(prepared, pred, real_de, _ae_n_genes(config))
     metrics, counts, n_defined = aggregate_by_subgroup(frame)
     run_id = new_run_id(config)
     directory = _run_dir(config, run_id, name)

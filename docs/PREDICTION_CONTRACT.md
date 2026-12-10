@@ -14,12 +14,20 @@ into `<dir>`, for runners that handle one split at a time (e.g.
 Directory:
 `<prepared_dir>/<dataset>/gears_simulation_seed<S>_genes<f>_combo<g>_hvg<N>[_gearscompat]/`
 (suffix `_gearscompat` when GEARS label compatibility applies, see
-`docs/DATASETS.md`)
+`docs/DATASETS.md`). With `gene_selection: top_control_mean` the `_hvg<N>`
+part is `_topmean<N>`. The Ahlmann-Eltze split uses
+`ahlmann_eltze_double_seed<S>_topmean<N>[_aecompat]/`; its `split.json` has
+`split_type: ahlmann_eltze_double`, an empty `val`, and `test_subgroup`
+values `ae_test` / `ae_val` (the paper's `test` / `val`, both scored; a model
+that selects checkpoints on a validation set, as GEARS does in the paper,
+takes `ae_val`).
 
 - `prepared.h5ad`: all cells except those of excluded perturbations,
   restricted to the selected genes.
   - `.X`: `log1p(normalize_total 1e4)` expression (CSR).
-  - `layers["counts"]`: raw counts (for models that tokenise counts).
+  - `layers["counts"]`: raw counts (for models that tokenise counts);
+    absent for datasets distributed log-normalised
+    (`norman2019_scfoundation`).
   - `obs["perturbation"]`: `control`, `A` or `A+B` (sorted symbols).
   - `obs["perturbation_raw"]`: source label.
   - `obs["total_counts"]`: library size over all genes (before gene

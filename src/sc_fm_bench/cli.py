@@ -4,11 +4,12 @@ from pathlib import Path
 
 import typer
 
-from sc_fm_bench.configs import load_config
+from sc_fm_bench.configs import BenchmarkConfig, load_config
 from sc_fm_bench.data.download import download_dataset
 from sc_fm_bench.data.harmonize import SYNTHETIC_KEY
 from sc_fm_bench.data.registry import DATASETS
 from sc_fm_bench.logging import get_logger
+from sc_fm_bench.metrics.ahlmann_eltze import AE_METRIC_COLUMNS
 from sc_fm_bench.models.predictors import PREDICTORS
 from sc_fm_bench.results import BenchmarkResult
 from sc_fm_bench.runner import (
@@ -110,6 +111,12 @@ def _tables(
     return text
 
 
+def _headline(config: BenchmarkConfig) -> list[str]:
+    """Headline metrics, plus the Ahlmann-Eltze metrics when they are scored."""
+    extra = list(AE_METRIC_COLUMNS) if config.ahlmann_eltze_metrics else []
+    return [*extra, *HEADLINE_METRICS]
+
+
 KEEP_CELLEVAL_HELP = (
     "Keep cell-eval's full DE tables (pred_de.csv, real_de.csv); by default "
     "only results.csv and agg_results.csv are kept."
@@ -131,7 +138,7 @@ def run(
     typer.echo(
         _tables(
             add_common_subgroup(results),
-            list(HEADLINE_METRICS),
+            _headline(specification),
             list(CELL_EVAL_REPORT_METRICS),
         )
     )
@@ -167,7 +174,7 @@ def evaluate(
         means=means,
     )
     typer.echo(
-        _tables([result], list(HEADLINE_METRICS), list(CELL_EVAL_REPORT_METRICS))
+        _tables([result], _headline(specification), list(CELL_EVAL_REPORT_METRICS))
     )
 
 

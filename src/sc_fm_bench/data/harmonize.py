@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sc_fm_bench.data.download import dataset_path, download_dataset
+from sc_fm_bench.data.download import dataset_path, download_dataset, extract_member
 from sc_fm_bench.data.labels import CONTROL_LABEL, make_label
 from sc_fm_bench.data.preprocess import library_sizes, normalize_log1p
 from sc_fm_bench.data.registry import DATASETS
@@ -26,6 +26,10 @@ SYNTHETIC_KEY = "synthetic"
 SCPERTURB_PERTURBATION_COL = "perturbation"
 SCPERTURB_CONTROL_LABEL = "control"
 SCPERTURB_COMBO_SEPARATOR = "_"
+
+GEARS_CONDITION_COL = "condition"
+GEARS_CONTROL = "ctrl"
+GEARS_SEPARATOR = "+"
 
 
 def scperturb_label(
@@ -133,12 +137,82 @@ def harmonize_scperturb(
     return out
 
 
+def gears_condition_label(condition: str) -> str:
+    """Map a GEARS condition (``ctrl``, ``A+ctrl``, ``A+B``) to a package label.
+
+    Parameters
+    ----------
+    condition
+        GEARS-format condition.
+
+    Returns
+    -------
+    str
+        ``"control"``, ``"A"`` or alphabetically sorted ``"A+B"``.
+    """
+    return make_label(
+        gene for gene in condition.split(GEARS_SEPARATOR) if gene != GEARS_CONTROL
+    )
+
+
+def harmonize_gears_lognorm(adata: ad.AnnData, normalize: bool = True) -> ad.AnnData:
+    """Harmonise a GEARS-format ``.h5ad`` whose ``.X`` is already log-normalised.
+
+    Used for the scFoundation reprocessing of Norman et al. 2019
+    (``obs["condition"]`` in GEARS format, ``.X`` = ``log1p`` of
+    library-size-normalised counts, no raw counts). The expression is kept as
+    distributed: no counts layer is created and ``normalize`` is ignored.
+    ``uns["x_is_counts"]`` is false so callers skip their own normalisation.
+
+    Parameters
+    ----------
+    adata
+        GEARS-format AnnData.
+    normalize
+        Ignored (accepted for a uniform harmoniser signature).
+
+    Returns
+    -------
+    anndata.AnnData
+        Log-normalised ``.X`` (float32 CSR), canonical labels in
+        ``obs["perturbation"]`` and the GEARS condition in
+        ``obs["perturbation_raw"]``.
+
+    Raises
+    ------
+    ValueError
+        If ``.X`` has negative values or no control cells are present.
+    """
+    del normalize
+    matrix = adata.X
+    if not sp.issparse(matrix) or matrix.format != "csr":
+        matrix = sp.csr_matrix(matrix, dtype=np.float32)
+    elif matrix.dtype != np.float32:
+        matrix = matrix.astype(np.float32)
+    sample = matrix.data[: min(matrix.data.size, 1_000_000)]
+    if sample.size and np.any(sample < 0):
+        raise ValueError("Expected non-negative log-normalised expression in .X")
+    raw_labels = adata.obs[GEARS_CONDITION_COL].astype(str)
+    mapping = {value: gears_condition_label(value) for value in raw_labels.unique()}
+    labels = raw_labels.map(mapping)
+    if not (labels == CONTROL_LABEL).any():
+        raise ValueError(f"No control cells labelled {GEARS_CONTROL!r}")
+    obs = adata.obs.copy()
+    obs[RAW_PERTURBATION_COL] = raw_labels.to_numpy()
+    obs[PERTURBATION_COL] = pd.Categorical(labels.to_numpy())
+    out = ad.AnnData(X=matrix, obs=obs, var=adata.var.copy())
+    out.uns["x_is_counts"] = False
+    out.var_names_make_unique()
+    return out
+
+
 Harmonizer = Callable[..., ad.AnnData]
 
 HARMONIZERS: dict[str, Harmonizer] = {
     "norman2019": harmonize_scperturb,
     "replogle2022_rpe1": harmonize_scperturb,
     "replogle2022_k562_essential": harmonize_scperturb,
+    "norman2019_scfoundation": harmonize_gears_lognorm,
 }
 
 
@@ -191,6 +265,8 @@ def load_dataset(
         if not download:
             raise FileNotFoundError(f"{path} missing; run `scfmbench download {key}`")
         path = download_dataset(key, root)
+    if DATASETS[key].archive_member is not None:
+        path = extract_member(key, root)
     logger.info("Reading %s", path)
     harmonized = harmonizer(ad.read_h5ad(path), normalize=normalize)
     harmonized.uns["dataset"] = key

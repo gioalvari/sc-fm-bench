@@ -208,22 +208,37 @@ No published value can be checked numerically against this protocol yet.
   reproduction against the paper is possible. Qualitatively, GEARS beats
   `no_change` and `train_mean` on top-20-DE MSE in every subgroup here, as
   the paper reports for its no-perturbation baseline.
-- **Ahlmann-Eltze, Huber & Anders (Nat Methods 2025).** The closest numeric
-  reference, but under a different protocol: double perturbations only,
-  trained on all single perturbations plus half of the doubles, 5 random
-  splits, metrics on the 1,000 most expressed genes in control cells. On
-  Norman they report (L2 distance / Pearson Δ): GEARS 4.096 / 0.631,
-  additive 2.766 / 0.892, no change L2 5.616. These values were taken from a
-  secondary source and still have to be checked against the paper's Source
-  Data. They are not comparable with the tables above (other split, gene
-  set and metrics); we plan to reproduce this protocol as a second task.
-  The ordering already matches: on `combo_seen2` (both genes seen as
-  singles, the closest of our subgroups) `additive` scores Pearson Δ 0.916
-  vs 0.649 for GEARS.
+- **Ahlmann-Eltze, Huber & Anders (Nat Methods 2025).** Their Norman
+  protocol (double perturbations only, other split, gene set and metrics) is
+  not comparable with the tables above. It is now reproduced as a second
+  protocol; see "Second protocol" below. The ordering already matches here:
+  on `combo_seen2` (both genes seen as singles, the closest of our
+  subgroups) `additive` scores Pearson Δ 0.916 vs 0.649 for GEARS.
 
 Differences that would move any comparison: 3 seeds instead of 5,
 scPerturb cells (111,445) instead of GEARS' file (91,205), 5,000
 dispersion-selected HVGs, and our DE-gene definition.
+
+## Linear model with scGPT embeddings
+
+Config `configs/norman2019-scgpt-embeddings.yaml` (same splits, seeds 1-3).
+Replacing the PCA gene embedding with scGPT's pretrained gene embedding (the
+paper's `lpm_scgptGeneEmb` arm) does not improve the linear model: overall
+Pearson Δ is 0.569 vs 0.586 for `linear` and 0.592 for `train_mean`, Systema
+Pearson Δ drops from 0.185 to 0.063, and DE recovery falls (overlap@k 0.485 vs
+0.527). The loss is on covered genes (0.568 vs 0.585), not caused by the 10% of
+genes missing from scGPT's vocabulary. On unseen singles it is level with
+`linear` (0.507 vs 0.482) and below `train_mean` (0.549).
+
+Using scGPT embeddings for the perturbation instead (`linear_scgpt_pert`, not a
+paper arm) gives the best non-additive model on combinations (`combo_seen2`
+Pearson Δ 0.811, MSE top-20 DE 0.069, centroid accuracy 0.916), still below the
+additive baseline (0.916, 0.032, 0.995), and overall Pearson Δ 0.629 (GEARS
+0.574). On unseen singles it is no better than `train_mean`. Pretrained scGPT
+gene embeddings add no extrapolation ability beyond the simple baselines, in
+line with Ahlmann-Eltze et al. (2025), at under one CPU second per seed plus a
+one-off 5 CPU-second export. The ridge penalty is kept at 0.1 for fidelity and
+is not tuned for 512-dimensional embeddings.
 
 ## Caveats
 
@@ -234,3 +249,122 @@ dispersion-selected HVGs, and our DE-gene definition.
 - GEARS is scored on its predicted means; cell-eval metrics derived from
   predicted-cell DE are `n/c` for it, as for the baselines.
 - Seed 1 GEARS is a one-epoch model (see above).
+
+## Second protocol: Ahlmann-Eltze double perturbations
+
+Protocol of Ahlmann-Eltze, Huber & Anders (Nat Methods 2025), see
+`docs/METHODS.md` §6: all singles + half of the doubles for training, the
+other 62 doubles held out (paper `test` + `val`), split seeds 1-5, L2 and
+Pearson Δ on the 1,000 most expressed control genes, mean over the
+5 x 62 = 310 held-out doubles (paper figure) or of the 5 x 31 `test`
+doubles. Baselines only; GEARS not trained yet.
+
+### Runs
+
+| Data | Config | Result directory | Code |
+|---|---|---|---|
+| scFoundation copy (paper's data) | `configs/norman2019-ahlmann-eltze.yaml` | `results/norman2019_scfoundation/20261210T174832Z_044c7765` | `71a2e48` + uncommitted changes of this protocol |
+| scPerturb (ours) | `configs/norman2019-ahlmann-eltze-scperturb.yaml` | `results/norman2019/20261210T175134Z_c2ff11f3` | same |
+
+Both runs are complete (4 predictors x 5 seeds, 62 scored doubles each, no
+notes). Changes to the tree after them were only formatting, a merged
+`with` statement in `data/download.py`, tests and docs, none of which
+affects the numbers, so they were not rerun.
+
+```bash
+uv run scfmbench run --config configs/norman2019-ahlmann-eltze.yaml
+uv run scfmbench run --config configs/norman2019-ahlmann-eltze-scperturb.yaml
+```
+
+The split equals the paper's for all 5 seeds on both copies: the held-out
+`test` and `val` sets match the paper's Source Data
+(`suppl-pearson_delta_performance.xlsx`, Panel A) exactly.
+
+### Ours vs published
+
+Published values are recomputed from the paper's Source Data
+(`41592_2025_2772_MOESM3_ESM.xlsx` = `source_data/perturbation_prediction.xlsx`,
+Panel A, `norman_from_scfoundation`): mean of the 5 per-seed means, SD over
+seeds. Primary target: the paper's `test` doubles only (31 per seed, our
+subgroup `ae_test`). The paper's figure pools `test` and `val`
+(`double_perturbation_analysis.Rmd` L171-172); that pooled mean (62 per
+seed, our `all`) is the secondary target and gives the often-quoted
+4.096 / 0.631, 2.766 / 0.892 and 5.616.
+
+`test` doubles (primary), mean (SD over 5 seeds):
+
+| Predictor | Published L2 | Published Pearson Δ | scFoundation copy: L2 | Pearson Δ | scPerturb: L2 | Pearson Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| no_change | 5.828 (0.349) | NA | **5.828** (0.349) | NA | 5.369 (0.322) | NA |
+| additive | 2.795 (0.137) | 0.892 (0.013) | **2.795** (0.137) | **0.892** (0.013) | 2.572 (0.119) | 0.893 (0.015) |
+| GEARS | 4.114 (0.803) | 0.647 (0.074) | not run | | not run | |
+| scGPT | 4.726 (0.283) | 0.541 (0.048) | not run | | not run | |
+| train_mean | – | – | 4.389 (0.255) | 0.625 (0.063) | 4.069 (0.244) | 0.623 (0.067) |
+| linear (`sum_embeddings`) | – | – | 4.253 (0.115) | 0.696 (0.047) | 3.952 (0.118) | 0.689 (0.049) |
+
+`test` + `val` pooled (secondary), mean (SD over 5 seeds):
+
+| Predictor | Published L2 | Published Pearson Δ | scFoundation copy: L2 | Pearson Δ | scPerturb: L2 | Pearson Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| no_change | 5.616 (0.202) | NA | **5.616** (0.202) | NA | 5.160 (0.177) | NA |
+| additive | 2.766 (0.142) | 0.892 (0.009) | **2.766** (0.142) | **0.892** (0.009) | 2.536 (0.124) | 0.893 (0.009) |
+| GEARS | 4.096 (0.803) | 0.631 (0.043) | not run | | not run | |
+| scGPT | 4.616 (0.270) | 0.527 (0.056) | not run | | not run | |
+| train_mean | – | – | 4.279 (0.158) | 0.610 (0.035) | 3.954 (0.137) | 0.607 (0.036) |
+| linear (`sum_embeddings`) | – | – | 4.132 (0.089) | 0.692 (0.030) | 3.810 (0.081) | 0.688 (0.029) |
+
+`train_mean` and `linear` are not run on doubles in the paper.
+
+**L2 definition.** The paper's L2 is the Euclidean distance,
+`sqrt(sum((prediction - observed)^2))` (`double_perturbation_analysis.Rmd`
+L142), not the sum of squares: the Source Data `l2` column equals our
+`ae_l2` to 8e-6 for every double, while our squared value differs from it by
+up to 130.
+
+On the paper's data the reproduction is exact per perturbation, not only on
+average: for all 310 (seed, double) pairs our `ae_l2` and
+`ae_pearson_delta` of `additive` and `no_change` differ from the Source Data
+by at most 8e-6 and 2e-6, and our `ae_test` / `ae_val` labels equal the
+Source Data's `test` / `val` (float32 vs R double precision).
+
+**Why scPerturb gives lower L2 with the same split.** Pearson Δ is
+unchanged (0.893 vs 0.892), L2 drops by 7.6-8.3% for every predictor (pooled; 7.1-8.0% on `test`). The two
+copies differ in cells (after exclusions scPerturb has 26% more cells and 63% more
+control cells, so observed means are less noisy and L2, which includes the
+noise of the observed mean, is smaller) and in the gene set (918 of the
+1,000 top control genes are shared; scPerturb uses older symbols for 73 of
+its top genes and has 15,602 genes the scFoundation list lacks). The
+normalisation is the same recipe on the shared cells (`docs/DATASETS.md`).
+Which of the two dominates was not separated.
+
+### Other metrics on this protocol (scFoundation copy)
+
+Our metrics of §5 on the same predictions, computed on all 1,093 selected
+genes: `additive` Pearson Δ 0.896, top-20-DE Pearson Δ 0.974, DE overlap@k
+0.770; `linear` 0.694 / 0.797 / 0.698; `train_mean` 0.610 / 0.690 / 0.681.
+The `ae_test` and `ae_val` subgroups give similar values (e.g. `additive` L2
+2.795 vs 2.737), as expected for two random halves of the held-out doubles.
+
+### Compute
+
+CPU, Apple arm64 laptop. Whole run (5 splits, 20 fits, DE recovery on):
+scFoundation copy 87 s wall, 7.3 GB peak RSS; scPerturb 170 s wall,
+9.2 GB. Fit + predict per seed is below 0.01 CPU s for every baseline
+(`linear` 0.007-0.009 s).
+
+### GEARS on this protocol: cost estimate (not run)
+
+Our GEARS runs on the GEARS split cost 17.0-17.6 CPU h per seed (5,000+
+genes, about 91,000 training cells, 20 epochs, see "Compute" above).
+Assuming similar cost per split on the paper's split:
+
+- **on our prepared genes (1,093):** at most 5 splits x about 17 CPU h =
+  about 87 CPU h (likely less, since cost grows with the number of genes);
+- **as in the paper (all 19,264 genes, GEARS 0.0.2 fork used by
+  scFoundation, model selected on `ae_val`):** cost grows roughly linearly
+  with genes (an assumption, not measured), about 3.8x per epoch, so about 65 CPU h per split, about
+  330 CPU h for 5 splits; the paper requested 80 GB of memory per job for
+  this dataset (`run_perturbation_benchmark.R` L62), more than this laptop.
+
+The GEARS export for this protocol needs `ae_val` as GEARS' validation set
+(`docs/PREDICTION_CONTRACT.md`); the GEARS runner does not do that yet.
