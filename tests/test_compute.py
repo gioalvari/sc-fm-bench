@@ -9,11 +9,23 @@ from sc_fm_bench import compute
 
 
 def test_timed_and_rss() -> None:
-    """Stopwatch records non-negative time; RSS is positive."""
+    """Stopwatch records non-negative wall and CPU time; RSS is positive."""
     with compute.timed() as watch:
         sum(range(1000))
     assert watch.seconds >= 0
+    assert watch.cpu_seconds >= 0
     assert compute.peak_rss_mb() > 0
+
+
+def test_timed_measures_process_cpu() -> None:
+    """A CPU-bound block accumulates process CPU time."""
+    before = compute.process_cpu_seconds()
+    with compute.timed() as watch:
+        total = 0
+        while compute.process_cpu_seconds() - before < 0.05:
+            total += sum(range(1000))
+    assert total > 0
+    assert watch.cpu_seconds >= 0.04
 
 
 def test_environment_and_versions() -> None:

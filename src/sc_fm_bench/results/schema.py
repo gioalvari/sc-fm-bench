@@ -11,7 +11,12 @@ ALL_SUBGROUP = "all"
 class ComputeRecord(BaseModel):
     """Compute and environment accounting for one run.
 
-    For in-package baselines, timings and memory are measured by the runner.
+    For in-package baselines, timings, CPU time and memory are measured by
+    the runner: ``cpu_hours`` is the process CPU time (user + system) of fit
+    plus predict, also given separately as ``fit_cpu_seconds`` and
+    ``predict_cpu_seconds``; ``prepare_cpu_seconds`` is the CPU time of
+    preparing the split, shared by every predictor and seed on that split
+    (small when the prepared data come from the cache).
     For external (foundation-model) predictions, ``gpu_hours``,
     ``cpu_hours``, ``n_parameters``, the fine-tuning budget and
     ``model_package_versions`` (the model environment) come from the
@@ -26,6 +31,9 @@ class ComputeRecord(BaseModel):
     device: str = "cpu"
     gpu_hours: float | None = None
     cpu_hours: float | None = None
+    fit_cpu_seconds: float | None = None
+    predict_cpu_seconds: float | None = None
+    prepare_cpu_seconds: float | None = None
     n_parameters: int | None = None
     finetune_budget: dict[str, float | int | str | None] = Field(default_factory=dict)
     python_version: str

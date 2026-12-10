@@ -29,28 +29,55 @@ TRACKED_PACKAGES = (
 GIT_TIMEOUT_SECONDS = 5
 
 
+SECONDS_PER_HOUR = 3600.0
+
+
 @dataclass
 class Stopwatch:
-    """Mutable holder for an elapsed wall-clock duration in seconds."""
+    """Mutable holder for the wall-clock and CPU duration of a block.
+
+    ``seconds`` is wall-clock time; ``cpu_seconds`` is process CPU time
+    (user + system, all threads; see :func:`process_cpu_seconds`).
+    """
 
     seconds: float = 0.0
+    cpu_seconds: float = 0.0
+
+
+def process_cpu_seconds() -> float:
+    """Return the CPU time used so far by this process (user + system).
+
+    Same definition as the GEARS runner's ``cpu_hours``
+    (``getrusage(RUSAGE_SELF)``): all threads of the process, e.g. BLAS,
+    are included; child processes are not.
+
+    Returns
+    -------
+    float
+        ``ru_utime + ru_stime`` in seconds.
+    """
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_utime + usage.ru_stime
 
 
 @contextmanager
 def timed() -> Iterator[Stopwatch]:
-    """Measure wall-clock time of a ``with`` block.
+    """Measure wall-clock and process CPU time of a ``with`` block.
 
     Yields
     ------
     Stopwatch
-        Holder whose ``seconds`` is set when the block exits.
+        Holder whose ``seconds`` and ``cpu_seconds`` are set when the block
+        exits.
     """
     watch = Stopwatch()
     start = time.perf_counter()
+    cpu_start = process_cpu_seconds()
     try:
         yield watch
     finally:
         watch.seconds = time.perf_counter() - start
+        watch.cpu_seconds = process_cpu_seconds() - cpu_start
 
 
 def peak_rss_mb() -> float:

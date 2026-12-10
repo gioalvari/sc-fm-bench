@@ -36,6 +36,7 @@ import scipy.sparse as sp
 from pydantic import BaseModel, ConfigDict, Field
 
 from sc_fm_bench.compute import (
+    SECONDS_PER_HOUR,
     detect_device,
     environment_info,
     package_versions,
@@ -837,6 +838,7 @@ def run_predictor(
     seed: int,
     config_path: str | None = None,
     run_id: str | None = None,
+    prepare_cpu_seconds: float | None = None,
 ) -> BenchmarkResult:
     """Fit, predict and score one in-package predictor for one seed.
 
@@ -854,6 +856,8 @@ def run_predictor(
         Path recorded in the result for provenance.
     run_id
         Run id (see :func:`new_run_id`); a new one is created when omitted.
+    prepare_cpu_seconds
+        Process CPU time spent preparing ``prepared``, recorded as is.
 
     Returns
     -------
@@ -892,6 +896,10 @@ def run_predictor(
         peak_rss_mb=peak_rss_mb(),
         device=detect_device(),
         gpu_hours=0.0,
+        cpu_hours=(fit_time.cpu_seconds + predict_time.cpu_seconds) / SECONDS_PER_HOUR,
+        fit_cpu_seconds=fit_time.cpu_seconds,
+        predict_cpu_seconds=predict_time.cpu_seconds,
+        prepare_cpu_seconds=prepare_cpu_seconds,
         n_parameters=None,
         python_version=str(env["python_version"]),
         platform=str(env["platform"]),
@@ -947,14 +955,23 @@ def run_benchmark(
     results: list[BenchmarkResult] = []
     for split_seed, seeds in by_split.items():
         # One split in memory at a time.
-        prepared = prepare(config, split_seed)
+        with timed() as prepare_time:
+            prepared = prepare(config, split_seed)
         for seed in seeds:
             for spec in config.predictors:
                 logger.info(
                     "Running %s (seed %d, split %d)", spec.name, seed, split_seed
                 )
                 results.append(
-                    run_predictor(config, prepared, spec, seed, config_path, run_id)
+                    run_predictor(
+                        config,
+                        prepared,
+                        spec,
+                        seed,
+                        config_path,
+                        run_id,
+                        prepare_cpu_seconds=prepare_time.cpu_seconds,
+                    )
                 )
         del prepared
     logger.info("Benchmark finished in %.1f s", time.perf_counter() - start)

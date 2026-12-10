@@ -133,6 +133,13 @@ baselines. [models/gears](models/gears/README.md) is the first such runner
   that libmalloc keeps cached; run with `MallocLargeCache=0` for figures close
   to the live peak (Norman `prepare`, three splits: 4.4 GB vs 8.0 GB).
 - GPU-hours of external models are self-reported in the sidecar JSON.
+- CPU hours are process user + system time (all threads, from
+  `getrusage`). For baselines `compute.cpu_hours` covers fit + predict
+  (also split into `fit_cpu_seconds` / `predict_cpu_seconds`); data
+  preparation is recorded separately as `prepare_cpu_seconds`, shared by all
+  predictors on a split and small on a cache hit. The GEARS runner reports
+  its whole process (GEARS preprocessing, training, prediction, cell
+  synthesis), excluding sc-fm-bench's `prepare`/`export-split`.
 - The Replogle files are registered but have not been inspected.
 
 ## Roadmap

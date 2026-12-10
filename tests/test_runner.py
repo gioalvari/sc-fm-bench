@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sc_fm_bench import runner
+from sc_fm_bench import compute, runner
 from sc_fm_bench.configs import BenchmarkConfig, PredictorSpec
 
 
@@ -164,6 +164,25 @@ def test_cell_eval_failure_is_recorded(
     result = runner.run_predictor(config, prepared, PredictorSpec(name="additive"), 0)
     assert result.cell_eval == {}
     assert any("cell-eval failed" in note for note in result.notes)
+
+
+def test_run_benchmark_records_cpu_time(
+    synthetic_config: BenchmarkConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fit, predict and preparation CPU time are recorded for baselines."""
+    clock = iter(float(tick) for tick in range(10_000))
+    monkeypatch.setattr(compute, "process_cpu_seconds", lambda: next(clock))
+    config = synthetic_config.model_copy(update={"run_cell_eval": False})
+    results = runner.run_benchmark(config)
+    for result in results:
+        record = result.compute
+        # Each timed block reads the fake clock twice: start and end, 1 s apart.
+        assert record.fit_cpu_seconds == 1.0
+        assert record.predict_cpu_seconds == 1.0
+        assert record.prepare_cpu_seconds == 1.0
+        assert record.cpu_hours == pytest.approx(2.0 / compute.SECONDS_PER_HOUR)
+    reloaded = runner.load_results(config.output_dir)
+    assert {r.compute.fit_cpu_seconds for r in reloaded} == {1.0}
 
 
 def test_cell_eval_summary_variants() -> None:
