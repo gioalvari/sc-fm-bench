@@ -8,14 +8,27 @@ split seed 1, 2, 3); 95% bootstrap intervals are in the `report` output.
 
 | Predictor | Result directory | Code |
 |---|---|---|
-| baselines | `results/norman2019/20261209T172319Z_eef15ffc` | `8867d15` |
-| gears | `results/norman2019/20261210T130443Z_eef15ffc` | `383142b` + uncommitted GEARS runner edits (best-epoch record) |
+| baselines | `results/norman2019/20261210T135312Z_eef15ffc` | `61ef504` |
+| gears, seed 1 | `results/norman2019/20261210T140205Z_eef15ffc` | `61ef504` |
+| gears, seed 2 | `results/norman2019/20261210T140358Z_eef15ffc` | `61ef504` |
+| gears, seed 3 | `results/norman2019/20261210T140513Z_eef15ffc` | `61ef504` |
+
+All results were produced from a clean checkout of `61ef504`. They reproduce
+the earlier runs (`20261209T172319Z_eef15ffc`, `20261210T130443Z_eef15ffc`,
+from uncommitted trees) exactly: every metric agrees to within 2.2e-16 and the
+per-perturbation tables are identical; only the compute records differ. The
+baselines were run with a copy of the config whose only change is
+`prepared_dir` (a fresh cache, so that preparation cost is measured; the
+config hash ignores cache locations). The rebuilt split and real-DE caches
+were byte-identical to the previous ones.
 
 Reproduce the table:
 
 ```bash
-uv run scfmbench report results/norman2019/20261209T172319Z_eef15ffc \
-  results/norman2019/20261210T130443Z_eef15ffc \
+uv run scfmbench report results/norman2019/20261210T135312Z_eef15ffc \
+  results/norman2019/20261210T140205Z_eef15ffc \
+  results/norman2019/20261210T140358Z_eef15ffc \
+  results/norman2019/20261210T140513Z_eef15ffc \
   --metric pearson_delta --metric pearson_delta_top20de --metric mse_top20de \
   --metric systema_pearson_delta --metric centroid_accuracy \
   --metric de_overlap_at_k --metric de_average_precision --show-defined
@@ -128,18 +141,45 @@ Reading:
 
 ## Compute
 
-| Predictor | Device | CPU hours / seed | GPU hours | Parameters | Fit wall time / seed | Predict | Peak RSS |
-|---|---|---|---|---|---|---|---|
-| gears | CPU (Apple arm64, 3 seeds in parallel) | 17.0-17.6 (mean 17.4) | 0 | 2,293,016 | 5.7-5.9 h (+81 s preprocessing) | 47-58 s | 9.4-13.2 GB |
-| additive, linear, train_mean, no_change | CPU | not recorded (< 1 s) | 0 | – | < 0.02 s | < 0.01 s | 6.5-8.1 GB (process, incl. data prep) |
+All on CPU (Apple arm64 laptop), GPU hours 0. CPU time is process user +
+system time over all threads (`getrusage`), the same definition for GEARS and
+the baselines. Ranges are over the 3 seeds.
 
-GEARS CPU hours are process user + system time. `fit_seconds` uses a
+| Predictor | CPU fit + predict / seed (`cpu_hours`) | Parameters | Fit wall / seed | Predict wall | Peak RSS |
+|---|---|---|---|---|---|
+| gears | 17.0-17.6 h (mean 17.4 h) | 2,293,016 | 5.7-5.9 h | 47-58 s | 9.4-13.2 GB |
+| linear | 0.22-0.28 s | – | 0.015-0.020 s | < 0.004 s | 5.7-6.2 GB |
+| additive | 0.041-0.042 s | – | < 0.004 s | < 0.002 s | 5.7-6.2 GB |
+| train_mean | 0.003-0.039 s | – | < 0.004 s | < 0.001 s | 5.7-6.2 GB |
+| no_change | 0.002-0.003 s | – | < 0.003 s | < 0.001 s | 5.5-6.2 GB |
+| *shared: split preparation* | 20.8-21.8 s per split (`prepare_cpu_seconds`) | | | | |
+
+What each figure covers:
+
+- **Baselines**: `cpu_hours` is fit + predict only. Preparing a split
+  (loading, normalisation, split, gene selection, pseudobulks; cache rebuilt
+  for this run) costs 20.8-21.8 CPU seconds and is shared by all predictors
+  and seeds on that split; GEARS used the same prepared data through
+  `export-split`. The real-cell DE table for cell-eval (computed once per
+  split, cached) is not in `prepare_cpu_seconds`. The whole baseline run (3
+  splits, 12 fits, 12 cell-eval runs) took 469 s wall and 801 CPU seconds,
+  6.5 GB peak. Peak RSS is the process high-water mark, including
+  preparation.
+- **GEARS**: `cpu_hours` covers the whole GEARS runner process (GEARS'
+  preprocessing, 20 training epochs, prediction, cell synthesis), excluding
+  sc-fm-bench's `prepare`/`export-split`; fit and predict CPU are not
+  reported separately. The 3 seeds trained in parallel on the same laptop.
+  Per seed, GEARS uses about 250,000 times the fit + predict CPU of `linear`
+  and about 3,000 times the CPU of preparing a split.
+
+GEARS `fit_seconds` uses a
 monotonic clock that stops while macOS sleeps; `/usr/bin/time` real time was
 39,336-39,841 s (11 h) per seed because the laptop slept about 5 h during
 epochs 4-5 (log gaps 03:23-04:39 and 04:39-09:21). Scoring one GEARS seed
-(`evaluate`, cell-eval included) took about 60 s and 5.4-5.8 GB.
+(`evaluate`, cell-eval included, run one at a time) took 56-114 s and
+4.8-7.2 GB.
 
-## Sanity checks against the literature
+## Sanity checks
 
 - **GEARS' own test metric.** At the end of training GEARS logs the top-20-DE
   MSE of the kept model on its test loader: 0.1325 / 0.1597 / 0.1313 (seeds
@@ -147,23 +187,43 @@ epochs 4-5 (log gaps 03:23-04:39 and 04:39-09:21). Scoring one GEARS seed
   GEARS selects its DE genes with its own `rank_genes_groups`, we use a Welch
   t-test, so exact equality is not expected; the agreement to about 0.002
   confirms that predictions are mapped to the right perturbations and genes.
-- **Ahlmann-Eltze, Huber & Anders (Nat Methods 2025).** The paper finds that
-  on Norman double perturbations the additive baseline is not beaten by
-  GEARS or the foundation models, and that on unseen single perturbations no
-  deep model clearly beats the mean or linear baselines. Both patterns hold
-  here: `additive` > GEARS on `combo_seen1` and `combo_seen2`; on
-  `unseen_single` GEARS is below `train_mean` on Pearson Δ (0.472 vs 0.549)
-  and DE recovery, slightly better on top-20-DE MSE (0.132 vs 0.145, the 95%
-  intervals overlap: [0.105, 0.168] vs [0.114, 0.183]).
-- **GEARS paper (Roohani et al., Nat Biotechnol 2024).** The paper reports
-  that GEARS improves top-20-DE MSE and Pearson Δ over its baselines (no
-  perturbation, CPA, a GRN model) on Norman. Consistent with that, GEARS
-  beats `no_change` and `train_mean` on top-20-DE MSE in every subgroup here.
-  The paper's exact per-subgroup values have not been transcribed into this
-  repository, so the PROTOCOL Q1 test (published value inside our 95%
-  interval) is not yet done. Differences that would move the numbers: 3 seeds
-  instead of 5, scPerturb cells (111,445) instead of GEARS' file (91,205),
-  5,000 dispersion-selected HVGs, and our DE-gene definition.
+- **Qualitative agreement with Ahlmann-Eltze, Huber & Anders (Nat Methods
+  2025).** The paper finds that on Norman double perturbations the additive
+  baseline is not beaten by GEARS or the foundation models, and that on
+  unseen single perturbations no deep model clearly beats the mean or linear
+  baselines. Both patterns hold here: `additive` > GEARS on `combo_seen1` and
+  `combo_seen2`; on `unseen_single` GEARS is below `train_mean` on Pearson Δ
+  (0.472 vs 0.549) and DE recovery, slightly better on top-20-DE MSE (0.132
+  vs 0.145, the 95% intervals overlap: [0.105, 0.168] vs [0.114, 0.183]).
+
+## Comparison with published numbers
+
+No published value can be checked numerically against this protocol yet.
+
+- **GEARS paper (Roohani, Huang & Leskovec, Nat Biotechnol 2024).** Norman
+  results are reported only as plots: top-20-DE MSE normalised to a
+  reference model, for 5 models with 95% intervals. The DE-gene selection
+  behind the metric is not specified in the paper, and the `simulation`
+  split with its subgroups exists only in the GEARS code. No numeric
+  reproduction against the paper is possible. Qualitatively, GEARS beats
+  `no_change` and `train_mean` on top-20-DE MSE in every subgroup here, as
+  the paper reports for its no-perturbation baseline.
+- **Ahlmann-Eltze, Huber & Anders (Nat Methods 2025).** The closest numeric
+  reference, but under a different protocol: double perturbations only,
+  trained on all single perturbations plus half of the doubles, 5 random
+  splits, metrics on the 1,000 most expressed genes in control cells. On
+  Norman they report (L2 distance / Pearson Δ): GEARS 4.096 / 0.631,
+  additive 2.766 / 0.892, no change L2 5.616. These values were taken from a
+  secondary source and still have to be checked against the paper's Source
+  Data. They are not comparable with the tables above (other split, gene
+  set and metrics); we plan to reproduce this protocol as a second task.
+  The ordering already matches: on `combo_seen2` (both genes seen as
+  singles, the closest of our subgroups) `additive` scores Pearson Δ 0.916
+  vs 0.649 for GEARS.
+
+Differences that would move any comparison: 3 seeds instead of 5,
+scPerturb cells (111,445) instead of GEARS' file (91,205), 5,000
+dispersion-selected HVGs, and our DE-gene definition.
 
 ## Caveats
 
