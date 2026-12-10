@@ -603,17 +603,47 @@ class LinearPredictor(PerturbationPredictor):
         return self._frame(values, perturbations)
 
 
-PREDICTORS: Mapping[str, type[PerturbationPredictor]] = MappingProxyType(
-    {
-        cls.name: cls
-        for cls in (
-            NoChangePredictor,
-            TrainMeanPredictor,
-            AdditivePredictor,
-            LinearPredictor,
-        )
-    }
-)
+_REGISTRY: dict[str, type[PerturbationPredictor]] = {
+    cls.name: cls
+    for cls in (
+        NoChangePredictor,
+        TrainMeanPredictor,
+        AdditivePredictor,
+        LinearPredictor,
+    )
+}
+PREDICTORS: Mapping[str, type[PerturbationPredictor]] = MappingProxyType(_REGISTRY)
+
+
+def register_predictor(
+    predictor_cls: type[PerturbationPredictor],
+) -> type[PerturbationPredictor]:
+    """Add a predictor class to :data:`PREDICTORS` under its ``name``.
+
+    Used by predictor modules that build on this one (e.g.
+    :mod:`sc_fm_bench.models.embedding_linear`, imported by
+    :mod:`sc_fm_bench.models`).
+
+    Parameters
+    ----------
+    predictor_cls : type of PerturbationPredictor
+        Class to register.
+
+    Returns
+    -------
+    type of PerturbationPredictor
+        ``predictor_cls`` unchanged.
+
+    Raises
+    ------
+    ValueError
+        If another class is already registered under the same name.
+    """
+    existing = _REGISTRY.get(predictor_cls.name)
+    if existing is not None and existing is not predictor_cls:
+        raise ValueError(f"Predictor name {predictor_cls.name!r} is already taken.")
+    _REGISTRY[predictor_cls.name] = predictor_cls
+    return predictor_cls
 
 
 def get_predictor(name: str, **kwargs: Any) -> PerturbationPredictor:

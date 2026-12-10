@@ -1,0 +1,44 @@
+# Norman et al. 2019, GEARS simulation split: linear model with scGPT pretrained
+# gene embeddings (Ahlmann-Eltze et al. 2025, lpm_scgptGeneEmb) next to the
+# baselines. Same split, genes and seeds as norman2019-baselines.yaml.
+#
+# Needs data/scgpt/gene_embeddings.parquet, exported once with the scGPT
+# environment (models/scgpt/README.md, "Gene embeddings"):
+#   uv run --project models/scgpt scfmbench-scgpt-embeddings \
+#     --input data/exports/norman2019/seed1 data/exports/norman2019/seed2 \
+#             data/exports/norman2019/seed3 \
+#     --out data/scgpt/gene_embeddings.parquet
+schema_version: "2"
+dataset: norman2019
+split:
+  type: gears_simulation
+  seed: 1
+  train_gene_set_size: 0.75
+  combo_seen2_train_frac: 0.75
+  vary_with_seed: true
+  gears_compat: true
+predictors:
+  - train_mean
+  - additive
+  # C19orf26 and C3orf72 are not in var, so the PCA perturbation embedding has
+  # no column for them: they get the control (zero) embedding.
+  - name: linear
+    kwargs: {on_missing_gene: control}
+  # Paper arm: G = scGPT gene embedding, P = PCA of the training pseudobulks.
+  - name: linear_scgpt_gene
+    kwargs: {on_missing_gene: control}
+  # Extensions (not paper arms): P = scGPT embedding of the target gene, which
+  # also covers C19orf26 and C3orf72 (looked up under their current symbols).
+  - name: linear_scgpt_pert
+    kwargs: {on_missing_gene: control}
+  - name: linear_scgpt_both
+    kwargs: {on_missing_gene: control}
+seeds: [1, 2, 3]
+fit_on: train_val
+n_hvg: 5000
+n_top_de: 20
+n_cells_per_perturbation: 100
+run_cell_eval: true
+cell_eval_threads: 4
+output_dir: results
+prepared_dir: data/prepared

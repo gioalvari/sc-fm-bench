@@ -80,7 +80,15 @@ def test_parse_perturbation() -> None:
 
 def test_registry_and_factory() -> None:
     """Registry keys map to predictor classes; unknown names fail clearly."""
-    assert set(PREDICTORS) == {"no_change", "train_mean", "additive", "linear"}
+    assert set(PREDICTORS) == {
+        "no_change",
+        "train_mean",
+        "additive",
+        "linear",
+        "linear_scgpt_gene",
+        "linear_scgpt_pert",
+        "linear_scgpt_both",
+    }
     assert isinstance(get_predictor("linear", n_components=3), LinearPredictor)
     with pytest.raises(ValueError, match="Unknown predictor"):
         get_predictor("nope")
