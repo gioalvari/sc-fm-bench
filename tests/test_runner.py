@@ -35,9 +35,10 @@ def test_fit_on_controls_training_pseudobulks(
     synthetic_config: BenchmarkConfig,
 ) -> None:
     """Validation perturbations are fitted on only with fit_on='train_val'."""
-    both = runner.prepare(synthetic_config)
+    both = runner.prepare(synthetic_config.model_copy(update={"fit_on": "train_val"}))
     assert set(both.split.val) <= set(both.train_means.index)
-    train_only = runner.prepare(synthetic_config.model_copy(update={"fit_on": "train"}))
+    train_only = runner.prepare(synthetic_config)
+    assert synthetic_config.fit_on == "train"
     assert not set(train_only.split.val) & set(train_only.train_means.index)
     assert set(train_only.train_means.index) == set(train_only.split.train) - {
         "control"

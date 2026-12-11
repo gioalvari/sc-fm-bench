@@ -53,9 +53,12 @@ class BenchmarkConfig(BaseModel):
     cell-eval). The GEARS split uses ``split.seed`` unless
     ``split.vary_with_seed`` is true, in which case each run seed is also used
     as split seed. ``fit_on`` selects the perturbations whose pseudobulks the
-    in-package baselines are fitted on: ``"train_val"`` (default) folds the
-    GEARS validation perturbations into training because the baselines have no
-    tuned hyperparameters; ``"train"`` uses the GEARS train set only.
+    in-package baselines are fitted on: ``"train"`` (default) the GEARS train
+    set only, the same set GEARS trains on (it uses val only for epoch
+    selection); ``"train_val"`` also folds the validation perturbations into
+    training (sensitivity analysis). Every predictor, the additive model's
+    single-perturbation lookup and the Systema perturbed centroid use only
+    this set.
     ``gene_selection`` picks the evaluated genes on training cells: ``"hvg"``
     (default) the ``n_hvg`` most variable genes, ``"top_control_mean"`` the
     ``n_hvg`` genes with the highest control mean; perturbation targets are
@@ -80,7 +83,7 @@ class BenchmarkConfig(BaseModel):
         default_factory=lambda: [PredictorSpec(name=n) for n in DEFAULT_PREDICTORS]
     )
     seeds: list[int] = Field(default_factory=lambda: [0, 1, 2])
-    fit_on: Literal["train", "train_val"] = "train_val"
+    fit_on: Literal["train", "train_val"] = "train"
     n_hvg: int = Field(default=5000, ge=10)
     gene_selection: GeneSelection = "hvg"
     ahlmann_eltze_metrics: bool = False

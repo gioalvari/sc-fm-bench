@@ -100,14 +100,26 @@ double-perturbation split rather than the GEARS simulation split, and seeds
 Three is the minimum enforced by the config schema; seeds 4-5 can be added
 for direct comparison with GEARS.
 
-**Fitting data (`fit_on`).** By default (`fit_on: train_val`) every model,
-foundation models included, may fit on the GEARS train + val perturbations.
-Val may additionally be used for early stopping and model or checkpoint
-selection. The test perturbations are never used for fitting, early
-stopping, selection or tuning. Models report in their sidecar whether they
-used val for early stopping/selection, refit on train + val, or both.
-In-package baselines have no tuned hyperparameters and are fitted directly on
-train + val. `fit_on: train` restricts fitting to the GEARS train set.
+**Fitting data (`fit_on`).** Headline results use `fit_on: train`: every
+model fits on the GEARS train perturbations only, the set GEARS itself trains
+on. Val may be used only for early stopping and model or checkpoint
+selection (GEARS selects its epoch on val; the in-package baselines have no
+hyperparameters to select). The test perturbations are never used for
+fitting, early stopping, selection or tuning. Models report in their sidecar
+whether they used val. Every in-package predictor, including the additive
+model's lookup of seen single perturbations, and the Systema perturbed
+centroid use only the fit set. `fit_on: train_val` (baselines fitted on train
++ val, the setting of the first runs) is kept as a sensitivity analysis
+(`configs/*-trainval.yaml`); see the change log.
+
+**Seen genes and fit set.** The GEARS subgroup labels are GEARS' own: a test
+gene counts as seen when its single perturbation is in train *or* val
+(`gears/data_utils.py` L157-164 at GEARS commit f374e43: subgroups come from
+the first split, before val is carved out). With `fit_on: train` some seen
+genes therefore have no training single (Norman, seeds 1-3: 15 of 54
+`combo_seen2` and 14 of 146 `combo_seen1` test pairs); the subgroup labels
+are kept as GEARS defines them, and `fit_seen_counts` reports the counts
+against the fit set.
 
 ## Gene selection
 
@@ -134,9 +146,9 @@ and drive the mean gap (the per-perturbation median difference is about
 single-perturbation datasets it reports linear within about 0.03 of the mean
 baseline. We keep the paper's `ridge_penalty = 0.1` for fidelity;
 `ridge_penalty = 100` closes the gap (sensitivity analysis, not used for
-reported results). Deviation: our baselines fit on train + val
-(`fit_on: train_val`), the paper fits on train only; on Norman seed 1
-`fit_on: train` changes the linear unseen-single mean by less than 0.02.
+reported results). The paper fits on train only, as our headline runs do
+(`fit_on: train`); the first runs fitted on train + val, and on Norman seed 1
+that changed the linear unseen-single mean by less than 0.02.
 
 ## Metrics
 

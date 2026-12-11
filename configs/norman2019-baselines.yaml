@@ -22,7 +22,9 @@ predictors:
   - name: linear
     kwargs: {on_missing_gene: control}
 seeds: [1, 2, 3]
-fit_on: train_val
+# Fit on the GEARS train set only, the set GEARS trains on (it uses val only
+# for epoch selection). Train + val: norman2019-baselines-trainval.yaml.
+fit_on: train
 n_hvg: 5000
 n_top_de: 20
 n_cells_per_perturbation: 100

@@ -34,7 +34,9 @@ predictors:
   - name: linear_scgpt_both
     kwargs: {on_missing_gene: control}
 seeds: [1, 2, 3]
-fit_on: train_val
+# GEARS train set only, as GEARS; train + val:
+# norman2019-scgpt-embeddings-trainval.yaml.
+fit_on: train
 n_hvg: 5000
 n_top_de: 20
 n_cells_per_perturbation: 100

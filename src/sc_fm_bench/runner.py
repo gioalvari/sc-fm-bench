@@ -155,7 +155,8 @@ class PreparedData:
         ``perturbation``, ``split`` and ``subgroup``.
     train_means
         Pseudobulks of the perturbations predictors are fitted on (GEARS train,
-        plus val when ``fit_on="train_val"``; control excluded).
+        plus val when ``fit_on="train_val"``; control excluded). Also the
+        Systema perturbed-centroid reference.
     control_mean
         Mean of control cells.
     test_truth
