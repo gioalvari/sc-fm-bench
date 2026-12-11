@@ -144,6 +144,16 @@ vocabulary token are left out.
   per training batch / validation cell / prediction cell, accelerator
   memory, `best_epoch`, the validation curve, device and package versions.
 
+## Cost estimate (not run)
+
+A one-epoch smoke run on the Norman training split measured about 9.9 s per
+training batch of 64 cells on an Apple-silicon laptop GPU (MPS), which is about
+4.2 h per epoch. With the tutorial's 15 epochs and early stopping, a full
+fine-tune is estimated at about 50-67 h per seed on that laptop. CPU was much
+slower. On a cloud GPU we estimate roughly 3-5 GPU-hours per seed on an A100
+and 10-15 on an L4; these cloud figures are extrapolations, not measurements.
+The full fine-tune has not been run.
+
 ## Development
 
 ```bash

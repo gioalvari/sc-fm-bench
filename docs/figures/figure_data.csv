@@ -1,0 +1,39 @@
+figure,predictor,group,metric,value,low,high,spread,n_seeds,source
+a_accuracy_vs_compute,train_mean,all_common,pearson_delta,0.602492,0.565769,0.6256,95% bootstrap CI over seeds,3,report
+a_accuracy_vs_compute,train_mean,all_common,cpu_seconds_fit_predict,0.023916,0.002903,0.038559,min-max over seeds,3,compute.cpu_hours x 3600
+a_accuracy_vs_compute,additive,all_common,pearson_delta,0.746029,0.705197,0.775665,95% bootstrap CI over seeds,3,report
+a_accuracy_vs_compute,additive,all_common,cpu_seconds_fit_predict,0.0411623,0.040426,0.041787,min-max over seeds,3,compute.cpu_hours x 3600
+a_accuracy_vs_compute,linear,all_common,pearson_delta,0.631365,0.590779,0.664924,95% bootstrap CI over seeds,3,report
+a_accuracy_vs_compute,linear,all_common,cpu_seconds_fit_predict,0.244935,0.224367,0.275174,min-max over seeds,3,compute.cpu_hours x 3600
+a_accuracy_vs_compute,linear_scgpt_gene,all_common,pearson_delta,0.588843,0.573495,0.613185,95% bootstrap CI over seeds,3,report
+a_accuracy_vs_compute,linear_scgpt_gene,all_common,cpu_seconds_fit_predict,0.200144,0.094109,0.364535,min-max over seeds,3,compute.cpu_hours x 3600
+a_accuracy_vs_compute,linear_scgpt_pert,all_common,pearson_delta,0.692261,0.683926,0.702175,95% bootstrap CI over seeds,3,report
+a_accuracy_vs_compute,linear_scgpt_pert,all_common,cpu_seconds_fit_predict,0.162558,0.098047,0.261515,min-max over seeds,3,compute.cpu_hours x 3600
+a_accuracy_vs_compute,gears,all_common,pearson_delta,0.615963,0.564405,0.655691,95% bootstrap CI over seeds,3,report
+a_accuracy_vs_compute,gears,all_common,cpu_seconds_fit_predict,62781,61336.2,63522.7,min-max over seeds,3,compute.cpu_hours x 3600
+b_subgroups,train_mean,combo_seen0,pearson_delta,0.625396,0.5512,0.738523,95% bootstrap CI over seeds,3,report
+b_subgroups,train_mean,combo_seen1,pearson_delta,0.608294,0.556222,0.640992,95% bootstrap CI over seeds,3,report
+b_subgroups,train_mean,combo_seen2,pearson_delta,0.590342,0.584284,0.596797,95% bootstrap CI over seeds,3,report
+b_subgroups,train_mean,unseen_single,pearson_delta,0.549072,0.488792,0.596851,95% bootstrap CI over seeds,3,report
+b_subgroups,additive,combo_seen1,pearson_delta,0.681664,0.613547,0.728123,95% bootstrap CI over seeds,3,report
+b_subgroups,additive,combo_seen2,pearson_delta,0.9161,0.903279,0.932407,95% bootstrap CI over seeds,3,report
+b_subgroups,linear,combo_seen0,pearson_delta,0.516494,0.325814,0.733214,95% bootstrap CI over seeds,3,report
+b_subgroups,linear,combo_seen1,pearson_delta,0.594112,0.546877,0.627559,95% bootstrap CI over seeds,3,report
+b_subgroups,linear,combo_seen2,pearson_delta,0.731866,0.708621,0.749485,95% bootstrap CI over seeds,3,report
+b_subgroups,linear,unseen_single,pearson_delta,0.481594,0.412503,0.56862,95% bootstrap CI over seeds,3,report
+b_subgroups,linear_scgpt_pert,combo_seen0,pearson_delta,0.589715,0.442548,0.669772,95% bootstrap CI over seeds,3,report
+b_subgroups,linear_scgpt_pert,combo_seen1,pearson_delta,0.647555,0.628847,0.669318,95% bootstrap CI over seeds,3,report
+b_subgroups,linear_scgpt_pert,combo_seen2,pearson_delta,0.810728,0.808578,0.814643,95% bootstrap CI over seeds,3,report
+b_subgroups,linear_scgpt_pert,unseen_single,pearson_delta,0.487848,0.452408,0.523957,95% bootstrap CI over seeds,3,report
+b_subgroups,gears,combo_seen0,pearson_delta,0.545524,0.460175,0.633188,95% bootstrap CI over seeds,3,report
+b_subgroups,gears,combo_seen1,pearson_delta,0.605026,0.568532,0.63566,95% bootstrap CI over seeds,3,report
+b_subgroups,gears,combo_seen2,pearson_delta,0.649091,0.555064,0.709458,95% bootstrap CI over seeds,3,report
+b_subgroups,gears,unseen_single,pearson_delta,0.472196,0.440852,0.491993,95% bootstrap CI over seeds,3,report
+c_reproduction,no_change,published,ae_l2 (ae_test),5.828,5.479,6.177,mean +/- SD over seeds,5,docs/RESULTS.md (paper Source Data)
+c_reproduction,additive,published,ae_l2 (ae_test),2.795,2.658,2.932,mean +/- SD over seeds,5,docs/RESULTS.md (paper Source Data)
+c_reproduction,no_change,paper_copy,ae_l2 (ae_test),5.8283,5.47976,6.17685,mean +/- SD over seeds,5,norman2019_scfoundation/20261210T183901Z_044c7765
+c_reproduction,additive,paper_copy,ae_l2 (ae_test),2.79492,2.65776,2.93209,mean +/- SD over seeds,5,norman2019_scfoundation/20261210T183901Z_044c7765
+c_reproduction,no_change,scperturb,ae_l2 (ae_test),5.36948,5.04769,5.69128,mean +/- SD over seeds,5,norman2019/20261210T183916Z_c2ff11f3
+c_reproduction,additive,scperturb,ae_l2 (ae_test),2.57248,2.45303,2.69192,mean +/- SD over seeds,5,norman2019/20261210T183916Z_c2ff11f3
+c_reproduction,GEARS,published,ae_l2 (ae_test),4.114,3.311,4.917,mean +/- SD over seeds,5,docs/RESULTS.md (paper Source Data)
+c_reproduction,scGPT,published,ae_l2 (ae_test),4.726,4.443,5.009,mean +/- SD over seeds,5,docs/RESULTS.md (paper Source Data)

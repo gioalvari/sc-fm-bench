@@ -94,7 +94,7 @@ hardest subgroups; compare predictors on `all_common`.
 | train_mean | 0.549 | 0.441 | 0.145 | 0.171 | 0.697 | 0.490 | 0.496 |
 | no_change | – | – | 0.194 | 0.171 | 0.705 | – | – |
 
-**combo_seen0** (12 perturbations over the 3 splits; 4-9 per split)
+**combo_seen0** (12 perturbations over the 3 splits; 4-12 per split)
 
 | predictor | Pearson Δ | Pearson Δ top-20 DE | MSE top-20 DE | Systema Pearson Δ | centroid acc. | DE overlap@k | DE AP |
 |---|---|---|---|---|---|---|---|
@@ -258,7 +258,7 @@ CPU s, 12.7 GB peak RSS.
 
 ## Caveats
 
-- 3 seeds; intervals for the small subgroups (`combo_seen0`: 4-9
+- 3 seeds; intervals for the small subgroups (`combo_seen0`: 4-12
   perturbations per split) are wide.
 - GEARS fits on train only and selects the epoch on val; the baselines fit on
   train + val (PROTOCOL.md).
