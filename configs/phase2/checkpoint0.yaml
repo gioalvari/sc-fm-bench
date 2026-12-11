@@ -1,0 +1,63 @@
+# Phase 2, checkpoint 0: data assembly and power analysis.
+# Every value here is fixed before any predicted-arm result is seen
+# (see docs/PROTOCOL_phase2.md). Paths are relative to the repository root.
+raw_dir: data/phase2/raw
+out_dir: data/phase2
+
+# Per-gene row selection for the GWPS / essential bulk tables.
+# P1P2 (both promoters) rows win; otherwise the row with the lowest fold_expr
+# (strongest on-target knockdown); ties broken by more filtered cells.
+strong_phenotype:
+  # Approximates the "strong transcriptional phenotype" set of Replogle et al.
+  # 2022 using only measured-screen columns.
+  energy_test_p_max: 0.05
+  anderson_darling_min: 50
+
+finemap:
+  method: SUSIE            # primary; FINEMAP is a sensitivity analysis
+  pip_min: 0.5
+  drop_low_confidence: true  # drop LD_HWE / LD_SV flagged variants
+  locus_pad_bp: 500000
+  # VEP consequences that make a variant "coding" for the truth set.
+  coding_consequences:
+    - missense_variant
+    - stop_gained
+    - stop_lost
+    - start_lost
+    - frameshift_variant
+    - inframe_insertion
+    - inframe_deletion
+    - protein_altering_variant
+    - splice_donor_variant
+    - splice_acceptor_variant
+
+cross_fit:
+  n_chromosome_groups: 6
+
+power_rule:
+  locus_top1_min: 150
+  gene_auprc_min: 50
+
+# MAGMA file stem (inside MAGMA_outputs.zip) -> fine-mapping trait code.
+# finemap: null means no fine-mapped truth exists for that trait.
+traits:
+  - {name: RBC, magma: UKB_460K.blood_RED_COUNT, finemap: RBC, group: erythroid_megakaryocyte, cluster: erythroid}
+  - {name: MCH, magma: UKB_460K.blood_MEAN_CORPUSCULAR_HEMOGLOBIN, finemap: MCH, group: erythroid_megakaryocyte, cluster: erythroid}
+  - {name: MPV, magma: UKB_460K.blood_MEAN_PLATELET_VOL, finemap: null, group: erythroid_megakaryocyte, cluster: megakaryocyte}
+  - {name: PLT, magma: UKB_460K.blood_PLATELET_COUNT, finemap: Plt, group: erythroid_megakaryocyte, cluster: megakaryocyte}
+  - {name: WBC, magma: UKB_460K.blood_WHITE_COUNT, finemap: WBC, group: lymphoid_myeloid, cluster: leukocyte}
+  - {name: EOS, magma: UKB_460K.blood_EOSINOPHIL_COUNT, finemap: Eosino, group: lymphoid_myeloid, cluster: leukocyte}
+  - {name: LYM, magma: UKB_460K.blood_LYMPHOCYTE_COUNT, finemap: Lym, group: lymphoid_myeloid, cluster: leukocyte}
+  - {name: MONO, magma: UKB_460K.blood_MONOCYTE_COUNT, finemap: Mono, group: lymphoid_myeloid, cluster: leukocyte}
+  - {name: LDL, magma: UKB_460K.biochemistry_LDLdirect, finemap: LDLC, group: non_blood, cluster: lipid}
+  - {name: TG, magma: UKB_460K.biochemistry_Triglycerides, finemap: TG, group: non_blood, cluster: lipid}
+  - {name: T2D, magma: UKB_460K.disease_T2D, finemap: T2D, group: non_blood, cluster: t2d}
+  - {name: SBP, magma: UKB_460K.bp_SYSTOLICadjMEDz, finemap: SBP, group: non_blood, cluster: blood_pressure}
+  - {name: GGT, magma: UKB_460K.biochemistry_GammaGlutamyltransferase, finemap: GGT, group: non_blood, cluster: liver_enzyme}
+
+# Open Targets gold standards (secondary truth): case-insensitive regex on
+# standard + reported trait names.
+open_targets:
+  erythroid_megakaryocyte: "platelet|plateletcrit|erythro|red blood|red cell|hemoglobin|haemoglobin|corpuscular|hematocrit|reticulocyte"
+  lymphoid_myeloid: "white blood|leukocyte|lymphocyte|monocyte|eosinophil|neutrophil|basophil"
+  non_blood: "low density lipoprotein|ldl|triglyceride|type ii diabetes|systolic|gamma-glutamyl"
