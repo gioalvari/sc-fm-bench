@@ -484,5 +484,12 @@ pre-registered question; it does not rescue go/no-go 1, which is about arm C.
 |---|---|
 | CPU time | 155 s, single process |
 | Wall time | 155 s |
-| Peak RSS | 2.9 GB |
+| Peak RSS | 2,865 MiB (about 3.0 GB) |
 | Machine | Apple-silicon laptop, CPU only |
+
+## Status: closed (no-go)
+
+Closed 2026-12-11. Go/no-go 1 failed (conditions 1 and 2), so phase 2 stops
+at the measured upper bound. Predicted arms D and E were not built or scored.
+Arm B is not pursued; it stays exploratory. The write-up is
+[`PHASE2_NOTE.md`](PHASE2_NOTE.md).

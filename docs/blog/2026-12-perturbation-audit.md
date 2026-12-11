@@ -154,17 +154,14 @@ yet run.
 The immediate steps are scGPT fine-tuning on a GPU, GEARS on the
 Ahlmann-Eltze protocol, and the Replogle K562 and RPE1 screens.
 
-The question I actually care about is downstream. Perturbation models are
-often motivated by genetics: if we could predict what knocking a gene up or
-down does to a cell, we could use that to decide which gene at a GWAS locus
-is the causal one. The second phase of this project, still in design, will
-test that directly on blood traits: for genes that were never perturbed in
-training, how much of the GWAS signal that measured Perturb-seq profiles
-(Replogle et al. K562 genome-wide screen) carry is recovered by predicted
-profiles, and at what compute cost? The measured profiles set the upper
-bound, and the input embeddings alone are the control a predictor has to
-beat. If simple baselines match deep models on held-out expression, the
-useful test is whether either one helps with a genetic decision.
+**Postscript (phase 2).** I tested the genetics question with a
+pre-registered design on blood traits, starting from the upper bound:
+measured K562 genome-wide Perturb-seq knockdown profiles. They did not
+improve GWAS gene prioritisation over simple gene covariates (pooled
+erythroid and megakaryocyte loci: ΔAUPRC −0.0003, 95% CI [−0.0112, 0.0011]),
+so the pre-registered rule stopped the study before any predicted profiles
+were tested. The full negative note is
+[here](https://github.com/gioalvari/sc-fm-bench/blob/main/docs/PHASE2_NOTE.md).
 
 Code, configs, result manifests and the figure script are at
 [github.com/gioalvari/sc-fm-bench](https://github.com/gioalvari/sc-fm-bench);
@@ -216,6 +213,9 @@ result files.
 
 Limits: one dataset, CPU only, scGPT only via embeddings (no fine-tune yet).
 
-Next: do predicted perturbations help prioritise GWAS genes?
+Follow-up: do measured knockdown profiles help prioritise GWAS genes? In a
+pre-registered test on blood traits they did not beat simple covariates, so
+predicted profiles were not tested. Negative note:
+https://github.com/gioalvari/sc-fm-bench/blob/main/docs/PHASE2_NOTE.md
 
 Code and write-up: https://github.com/gioalvari/sc-fm-bench

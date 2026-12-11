@@ -249,13 +249,13 @@ export), each with its own uv environment.
 - Phase 1: perturbation-prediction audit (this repository). Next: scGPT
   fine-tuning on a GPU, GEARS on the Ahlmann-Eltze protocol, Replogle K562 and
   RPE1.
-- Phase 2: genetics-oriented evaluation (in design). Working question: for
-  genes never perturbed in training, how much of the blood-trait GWAS signal
-  carried by measured Perturb-seq profiles (Replogle K562 genome-wide screen)
-  is recovered by predicted profiles, and at what compute cost. Measured
-  profiles are the upper bound; the predictor's input embeddings are the
-  control it has to beat. Data loading and the draft pre-registration are in
-  progress; no results yet.
+- Phase 2: genetics-oriented evaluation, closed with a pre-registered
+  negative result. Measured K562 genome-wide Perturb-seq knockdown profiles,
+  the upper bound for any predicted profile, did not improve GWAS gene
+  prioritisation over covariates on blood traits (pooled erythroid and
+  megakaryocyte loci: ΔAUPRC −0.0003, 95% CI [−0.0112, 0.0011]), so
+  predicted profiles were not tested. See
+  [docs/PHASE2_NOTE.md](docs/PHASE2_NOTE.md).
 
 ## Development
 
