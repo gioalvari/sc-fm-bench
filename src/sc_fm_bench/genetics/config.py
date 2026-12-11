@@ -86,3 +86,75 @@ class Phase2Config(BaseModel):
         """
         with path.open() as handle:
             return cls.model_validate(yaml.safe_load(handle))
+
+
+class FeatureSettings(BaseModel):
+    """Week 2 feature construction (arms B and C)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cis_window_bp: int = 1_000_000
+    pca_k: int = Field(50, ge=1)
+    pca_k_sensitivity: list[int] = Field(default_factory=lambda: [20, 100])
+    pca_oversample: int = 20
+    pca_power_iterations: int = 4
+
+
+class ScoringSettings(BaseModel):
+    """Week 2 scoring model (cross-fitted ridge on MAGMA z)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ridge_lambda_grid: list[float]
+    random_split_folds: int = Field(6, ge=2)
+
+
+class MetricSettings(BaseModel):
+    """Week 2 metrics and bootstrap."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    n_bootstrap: int = Field(2000, ge=10)
+    top_fraction: float = Field(0.1, gt=0, lt=1)
+    ci_level: float = Field(0.95, gt=0, lt=1)
+
+
+class GoNoGoSettings(BaseModel):
+    """Signed-off go/no-go 1 parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    condition2_traits: list[str]
+    condition2_min_pass: int = 2
+
+
+class Week2Config(BaseModel):
+    """Phase 2 week 2 configuration (measured arms and go/no-go 1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    checkpoint0_config: Path
+    out_dir: Path
+    seed: int = 0
+    features: FeatureSettings
+    scoring: ScoringSettings
+    metrics: MetricSettings
+    unit_priority: list[str]
+    gonogo: GoNoGoSettings
+
+    @classmethod
+    def from_yaml(cls, path: Path) -> "Week2Config":
+        """Load and validate a YAML configuration.
+
+        Parameters
+        ----------
+        path
+            YAML file.
+
+        Returns
+        -------
+        Week2Config
+            Validated configuration.
+        """
+        with path.open() as handle:
+            return cls.model_validate(yaml.safe_load(handle))

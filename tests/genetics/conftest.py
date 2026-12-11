@@ -50,6 +50,7 @@ def write_hgnc(path: Path) -> None:
             "prev_symbol": "OLD3|OLDER3" if i == 3 else "",
             "entrez_id": f"10{i}",
             "ensembl_gene_id": ensg(i),
+            "location": f"{gene_chrom(i)}q11.2",
         }
         for i in range(1, N_GENES + 1)
     ]
@@ -63,6 +64,7 @@ def write_hgnc(path: Path) -> None:
             "prev_symbol": "",
             "entrez_id": "",
             "ensembl_gene_id": "",
+            "location": "",
         }
     )
     pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
@@ -91,11 +93,10 @@ def write_bulk(path: Path, names: list[str], readout: list[int]) -> None:
         {"gene_name": [f"S{i}" for i in readout]},
         index=pd.Index([ensg(i) for i in readout], name="gene_id"),
     )
-    adata = anndata.AnnData(
-        X=np.zeros((len(names), len(readout)), dtype=np.float32),
-        obs=bulk_obs(names),
-        var=var,
-    )
+    rng = np.random.default_rng(len(names))
+    matrix = rng.standard_normal((len(names), len(readout))).astype(np.float32)
+    matrix[0, -1] = np.inf  # z-score undefined (control SD 0) in real data
+    adata = anndata.AnnData(X=matrix, obs=bulk_obs(names), var=var)
     adata.write_h5ad(path)
 
 
@@ -224,8 +225,9 @@ def build_raw_dir(raw: Path) -> dict[str, SourceSpec]:
     write_bulk(raw / FILES["gwps_bulk"], GWPS_ROWS, [1, 2, 3, 4, 5, 6, 8])
     write_bulk(
         raw / FILES["essential_bulk"],
-        [f"0_S1_P1P2_{ensg(1)}", "1_non-targeting_non-targeting_non-targeting"],
-        [1, 2],
+        [f"{i}_S{i}_P1P2_{ensg(i)}" for i in range(1, 7)]
+        + ["9_non-targeting_non-targeting_non-targeting"],
+        [1, 2, 3, 4, 5, 6, 8],
     )
     write_magma_zip(raw / FILES["magma_outputs"])
     (raw / FILES["perturbscape_trs"]).write_text("pathway\tscore\n")

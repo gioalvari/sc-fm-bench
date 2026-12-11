@@ -206,7 +206,7 @@ def test_build_universe(synthetic_raw: RawDir) -> None:
     universe = build_universe(targets, var, magma, hgnc, collapse_to_genes(ess_obs), 2)
     genes = universe.genes
     assert list(genes.index) == [f"ENSG{i:011d}" for i in range(1, 7)]
-    assert genes["essential"].sum() == 1 and genes["strong_phenotype"].sum() == 3
+    assert genes["essential"].sum() == 6 and genes["strong_phenotype"].sum() == 3
     assert set(genes["cv_group"]) == {0, 1}
     assert genes.loc["ENSG00000000003", "symbol"] == "S3"
     names = [s.name for s in universe.steps]

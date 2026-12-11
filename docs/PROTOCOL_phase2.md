@@ -309,3 +309,180 @@ gene-level AUPRC + top-decile enrichment, CMH-pooled across traits.
    may be redistributed.
 6. **PoPS scores for A1 are not yet assembled.** They are optional per the
    design.
+
+## Week 2: measured upper bound and go/no-go 1
+
+Run 2026-12-11. Measured arms only (A0, B, C); no predicted arm (D, E) was
+built or scored. Reproduce with `python -m sc_fm_bench.genetics.gonogo
+--config configs/phase2/week2.yaml`. This writes
+`data/phase2/week2/results.json` and `scores.parquet`. All choices below were
+fixed in that config and in `src/sc_fm_bench/genetics/` before the first
+scored run; the only change after a run was the handling of non-finite values
+(deviation 1), made after a crash and before any score existed.
+
+**Verdict: NO-GO.** The measured knockdown profile (arm C) adds no
+detectable GWAS gene-prioritisation signal over the covariates. Under the
+signed-off rule, phase 2 stops here and the next step is a negative note.
+
+### Method as run
+
+- **Folds:** the six chromosome groups fixed above. PCA, covariate
+  residualisation and the ridge are fitted on the training groups only. Genes
+  in the held-out group are scored.
+- **A0:** OLS of MAGMA z on standardised covariates plus an intercept:
+  - log control expression
+  - essential flag
+  - knockdown
+  - log(1 + DE count) (the DE count was chosen over ‖Δ_g‖)
+  - log gene length
+  - log NSNPS and NPARAM (from that trait's MAGMA run)
+  - local gene density
+- **C:** the GWPS pseudobulk row Δ_g of the target. Readout genes whose body
+  lies within ±1 Mb of the target body are set to 0, the control level of the
+  z-normalised data. PCA uses k = 50, fitted in-fold (randomised SVD).
+  - Sensitivity: k = 20 and k = 100.
+  - Robustness: unmasked, whole-chromosome mask, and a random six-fold gene
+    split.
+- **B:** the readout column of `g` across the 7,091 universe perturbations,
+  with the same ±1 Mb mask applied to the perturbed targets, and PCA k = 50
+  in-fold.
+- **Score:** a ridge of MAGMA z on standardised PCs, with covariates
+  unpenalised. It is implemented exactly via Frisch-Waugh-Lovell: z and the
+  PCs are residualised on the covariates in-fold.
+  - λ comes from a 15-value grid (0.1 to 10⁶) chosen by
+    leave-one-group-out CV on the training groups.
+  - The score is the out-of-fold predicted z.
+- **z metric (conditions 2 and 3):** out-of-fold incremental R² over A0,
+  `ΔR² = (Σỹ² − Σ(ỹ − s̃)²) / Σ(z − z̄)²`. Here ỹ is the in-fold
+  covariate-residualised z and s̃ = ŷ_arm − ŷ_A0. ΔR² can be negative when the
+  arm predicts worse than A0. The partial correlation r(ỹ, s̃) is reported as
+  secondary.
+- **Fine-mapping metric (condition 1):** for each deduplicated unit (group
+  level, as in checkpoint 0), take the locus of the highest-priority trait
+  (RBC > MCH > PLT > …).
+  - Scores are converted to within-trait universe percentiles.
+  - Pooled AUPRC is computed over all genes of the representative loci.
+  - Top-decile enrichment is the Cochran-Mantel-Haenszel odds ratio with
+    loci as strata; 0.5 is added to the pooled MH numerator and denominator
+    for the paired log difference.
+- **Uncertainty:** 2,000 chromosome block resamples (22 autosomes), paired
+  across arms, percentile 95% CIs, seed 20261211.
+- **Decision operationalisation:**
+  - Condition 1 requires the lower CI of both ΔAUPRC and Δlog MH-OR
+    (C − A0) to be above 0.
+  - Condition 2 requires the lower CI of ΔR² to be above 0 in at least 2 of
+    RBC, MCH, PLT and MPV.
+  - Condition 3 requires the point estimate of (mean ΔR² over the 8 blood
+    traits − mean over the 5 non-blood traits) to be above 0, since the rule
+    states no CI.
+
+### Deviations and data handling
+
+1. **Non-finite values:** the GWPS normalised pseudobulk holds 4,424 `+inf`
+   entries in 73 readout columns, where the gem-group control SD is 0. They
+   are set to 0, the control level. The essential screen has none.
+2. **Readout genes without coordinates:** 684 autosomal readout genes have
+   no GRCh37 coordinates (not in MAGMA), so they cannot be cis-masked. They
+   are dropped from C.
+   - 252 readout genes on X, Y or MT (from the HGNC location) are kept,
+     because they can never be cis to an autosomal target.
+   - C therefore uses 7,564 of the 8,248 readout genes. On average 13.2
+     readout genes per target are masked (408.8 with the whole-chromosome
+     mask).
+3. **B is cis-masked as well,** on its perturbation axis, which the protocol
+   left unspecified. This keeps B and C symmetric.
+4. **λ selection reuses outer-fold PCA and residualisation** inside the
+   inner CV. Both are unsupervised or covariate-only, so this affects only the
+   choice of λ, not out-of-fold scores.
+
+### Results
+
+**Residualised MAGMA z, out-of-fold ΔR² over A0 (×10⁻³) [95% CI]**, with the
+partial r over A0 [95% CI] in the last two columns:
+
+| Trait | C (k=50) | B | C partial r | B partial r |
+|---|---|---|---|---|
+| RBC | 0.5 [−0.4, 1.6] | 1.4 [−0.5, 3.2] | 0.024 [0.004, 0.046] | 0.038 [0.014, 0.060] |
+| MCH | 0.6 [−0.7, 2.1] | 1.0 [−0.3, 2.1] | 0.025 [0.003, 0.052] | 0.033 [0.015, 0.049] |
+| MPV | −1.1 [−3.8, 0.4] | 3.7 [−0.0, 7.0] | 0.004 [−0.008, 0.021] | 0.062 [0.038, 0.088] |
+| PLT | −0.6 [−1.2, −0.1] | 5.4 [2.2, 8.6] | −0.038 [−0.060, −0.005] | 0.075 [0.053, 0.096] |
+| WBC | −0.0 [−0.1, 0.0] | 3.2 [0.5, 5.7] | −0.012 [−0.021, 0.007] | 0.058 [0.036, 0.079] |
+| EOS | −0.1 [−0.5, 0.3] | 2.6 [−0.1, 4.9] | −0.001 [−0.020, 0.019] | 0.052 [0.021, 0.077] |
+| LYM | −0.3 [−1.4, 0.8] | 3.0 [0.5, 5.5] | 0.001 [−0.020, 0.034] | 0.056 [0.034, 0.083] |
+| MONO | −0.3 [−1.2, 0.4] | 2.1 [0.2, 3.9] | −0.003 [−0.022, 0.022] | 0.047 [0.024, 0.069] |
+| LDL | −0.2 [−0.5, 0.0] | 2.5 [0.7, 4.1] | −0.014 [−0.040, 0.005] | 0.052 [0.030, 0.072] |
+| TG | −0.3 [−0.7, 0.0] | 0.3 [−0.9, 1.3] | −0.023 [−0.055, 0.009] | 0.019 [0.001, 0.039] |
+| T2D | −0.8 [−1.7, −0.1] | −0.4 [−1.5, 0.4] | −0.019 [−0.038, 0.001] | −0.001 [−0.026, 0.022] |
+| SBP | −0.2 [−0.5, 0.0] | −0.5 [−1.9, 0.7] | −0.018 [−0.043, 0.006] | 0.003 [−0.020, 0.026] |
+| GGT | 0.0 [−0.1, 0.1] | 1.7 [0.1, 3.2] | 0.001 [−0.026, 0.027] | 0.042 [0.021, 0.062] |
+
+The C robustness and sensitivity variants (k = 20, k = 100, unmasked,
+whole-chromosome mask, random split) all have ΔR² within ±1.3 × 10⁻³, and
+none has a lower CI above 0 on any erythroid/megakaryocyte trait except
+whole-chromosome-masked RBC (ΔR² 1.0 × 10⁻³, lower bound 0.02 × 10⁻³; one
+trait, so it would not meet condition 2 either). The ridge chose the largest
+λ (10⁶, effectively A0) in 42% of C fits, against 1% of B fits.
+
+**Fine-mapping, pooled over deduplicated units (Δ = arm − A0, [95% CI]):**
+
+| Group (units / genes / positives) | Arm | AUPRC | ΔAUPRC | MH OR (top decile) | Δlog MH-OR |
+|---|---|---|---|---|---|
+| erythroid/megakaryocyte (39 / 457 / 39) | A0 | 0.0816 | — | 2.30 | — |
+| | B | 0.0863 | 0.0047 [−0.0013, 0.0497] | 3.42 | 0.36 [−0.36, 1.61] |
+| | C | 0.0813 | −0.0003 [−0.0112, 0.0011] | 2.12 | −0.06 [−0.31, 0.07] |
+| lymphoid/myeloid (28 / 316 / 29) | A0 | 0.0979 | — | 1.98 | — |
+| | B | 0.1085 | 0.0106 [−0.0012, 0.0384] | 1.86 | −0.06 [−0.22, 0.08] |
+| | C | 0.0986 | 0.0007 [−0.0052, 0.0045] | 1.92 | −0.02 [−0.07, 0.00] |
+| non-blood (19 / 220 / 19) | A0 | 0.0846 | — | 1.35 | — |
+| | B | 0.0868 | 0.0022 [−0.0149, 0.0091] | 1.56 | 0.11 [−0.18, 0.29] |
+| | C | 0.0843 | −0.0003 [−0.0011, 0.0001] | 1.35 | 0.00 [0.00, 0.00] |
+
+Per-trait fine-mapping AUPRC and MH odds ratios are descriptive only. They
+are in `results.json` (`fine_mapping_per_trait_descriptive`), with 1-17 loci
+per trait.
+
+**Noise ceiling:**
+- Scope: arm C was refitted separately on each screen, restricted to the
+  1,707 universe genes targeted in both the K562 essential and GWPS screens.
+- Correlation of the two screens' residual scores, per trait: 0.01 (SBP) to
+  0.67 (RBC), median 0.42.
+- Δ_g profile correlation between screens on 7,524 common readout genes,
+  median per gene: 0.31 overall, 0.47 in the strong subset.
+
+The screens therefore agree moderately on what C encodes. The lack of
+genetic signal is not explained by profile noise alone.
+
+### Go/no-go 1 evaluation
+
+| Condition | Evidence | Result |
+|---|---|---|
+| 1. Pooled erythroid/megakaryocyte, C − A0 | ΔAUPRC −0.0003 [−0.0112, 0.0011]; Δlog MH-OR −0.06 [−0.31, 0.07] | **fail** |
+| 2. ΔR², C − A0, CI > 0 in ≥ 2 of RBC, MCH, PLT, MPV | 0 of 4 pass | **fail** |
+| 3. Mean C − A0 gain, blood minus non-blood | +0.10 × 10⁻³ [−0.40, 0.67] × 10⁻³ (blood −0.18, non-blood −0.28) | pass (point estimate only) |
+
+**Verdict: NO-GO.** The verdict does not depend on how condition 2 is
+operationalised. With the secondary partial correlation, RBC and MCH would
+pass condition 2, but condition 1 fails either way.
+
+### Exploratory (not part of the decision)
+
+Arm B (how gene `g` responds across perturbations) carries a small but
+consistent signal:
+- ΔR² CI above 0 for PLT, WBC, LYM, MONO, LDL and GGT.
+- Partial r CI above 0 for 11 of 13 traits.
+- Blood-minus-non-blood ΔR² gain of +2.1 × 10⁻³ [0.45, 3.70] × 10⁻³.
+
+Its pooled fine-mapping gains are positive but have CIs including 0. Because
+B also helps the non-blood traits LDL and GGT, part of it is probably generic
+gene-level information (co-expression, expression breadth) rather than
+perturbation biology. Following up on this would be a new, separately
+pre-registered question; it does not rescue go/no-go 1, which is about arm C.
+
+### Compute
+
+| Item | Value |
+|---|---|
+| CPU time | 155 s, single process |
+| Wall time | 155 s |
+| Peak RSS | 2.9 GB |
+| Machine | Apple-silicon laptop, CPU only |

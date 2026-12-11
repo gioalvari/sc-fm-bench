@@ -26,6 +26,7 @@ HGNC_COLUMNS = [
     "prev_symbol",
     "entrez_id",
     "ensembl_gene_id",
+    "location",
 ]
 
 
