@@ -173,23 +173,27 @@ the full tables are in `docs/RESULTS.md`.
 ## References
 
 1. Bunne C, et al. How to build the virtual cell with artificial
-   intelligence: priorities and opportunities. *Cell* 2024.
+   intelligence: priorities and opportunities. *Cell* 2024;187(25):7045-7063.
+   doi:10.1016/j.cell.2024.11.015
 2. Roohani Y, Huang K, Leskovec J. Predicting transcriptional outcomes of
-   novel multigene perturbations with GEARS. *Nat Biotechnol* 2024.
+   novel multigene perturbations with GEARS. *Nat Biotechnol* 2024;42:927-935.
+   doi:10.1038/s41587-023-01905-6
 3. Cui H, et al. scGPT: toward building a foundation model for single-cell
-   multi-omics using generative AI. *Nat Methods* 2024.
+   multi-omics using generative AI. *Nat Methods* 2024;21:1470-1480.
+   doi:10.1038/s41592-024-02201-0
 4. Hao M, et al. Large-scale foundation model on single-cell transcriptomics.
-   *Nat Methods* 2024.
+   *Nat Methods* 2024;21:1481-1491. doi:10.1038/s41592-024-02305-7
 5. Ahlmann-Eltze C, Huber W, Anders S. Deep-learning-based gene perturbation
    effect prediction does not yet outperform simple linear baselines.
-   *Nat Methods* 2025.
+   *Nat Methods* 2025. doi:10.1038/s41592-025-02772-6
 6. Viñas Torné R, et al. Systema: a framework for evaluating genetic
    perturbation response prediction beyond systematic variation.
-   *Nat Biotechnol* 2025.
+   *Nat Biotechnol* 2025. doi:10.1038/s41587-025-02777-8
 7. Norman TM, et al. Exploring genetic interaction manifolds constructed from
-   rich single-cell phenotypes. *Science* 2019.
+   rich single-cell phenotypes. *Science* 2019;365:786-793.
+   doi:10.1126/science.aax4438
 8. Peidli S, et al. scPerturb: harmonized single-cell perturbation data.
-   *Nat Methods* 2024.
+   *Nat Methods* 2024;21:531-540. doi:10.1038/s41592-023-02144-y
 
 ---
 
