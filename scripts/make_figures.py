@@ -1,25 +1,30 @@
 """Draw the write-up figures from the result runs cited in ``docs/RESULTS.md``.
 
-Reads the result JSONs (and per-perturbation parquet files, for the
-``all_common`` subgroup) with the same code as ``scfmbench report``, so every
-plotted value equals the corresponding ``report`` output. Published values of
-Ahlmann-Eltze, Huber & Anders (Nat Methods 2025) are not in any result file;
-they are copied below from the "Ours vs published" table of
-``docs/RESULTS.md`` (recomputed there from the paper's Source Data).
+The run directories are listed in ``docs/figures/runs.json`` (paths relative
+to a results root), so the figures can be rebuilt from the published result
+folders (release asset ``sc-fm-bench-results-v<version>.tar.gz``) without
+rerunning any model. The result JSONs (and per-perturbation parquet files,
+for ``all_common`` and the intervals) are read with the same code as
+``scfmbench report``, so every plotted value equals the corresponding
+``report`` output. Published values of Ahlmann-Eltze, Huber & Anders (Nat
+Methods 2025) are not in any result file; they are copied below from the
+"Ours vs published" table of ``docs/RESULTS.md`` (recomputed there from the
+paper's Source Data).
 
 Writes three PNG figures and ``figure_data.csv`` (every plotted number) to
 ``docs/figures/``. matplotlib is not a dependency of the package; run with::
 
     UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv run --with matplotlib \
-        python scripts/make_figures.py
+        python scripts/make_figures.py --results-root results
 
-or ``make figures``.
+or ``make figures RESULTS_ROOT=<dir>``.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import json
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -43,17 +48,58 @@ from sc_fm_bench.runner import (
     summarize,
 )
 
-# Runs cited in docs/RESULTS.md (paths relative to the results root).
-GEARS_PROTOCOL_RUNS = (
-    "norman2019/20261210T135312Z_eef15ffc",  # baselines
-    "norman2019/20261210T140205Z_eef15ffc",  # gears, seed 1
-    "norman2019/20261210T140358Z_eef15ffc",  # gears, seed 2
-    "norman2019/20261210T140513Z_eef15ffc",  # gears, seed 3
-)
-SCGPT_EMBEDDING_RUN = "norman2019/20261210T183939Z_d69d72b2"
-SCGPT_EMBEDDING_PREDICTORS = ("linear_scgpt_gene", "linear_scgpt_pert")
-AE_PAPER_COPY_RUN = "norman2019_scfoundation/20261210T183901Z_044c7765"
-AE_SCPERTURB_RUN = "norman2019/20261210T183916Z_c2ff11f3"
+DEFAULT_MANIFEST = Path("docs/figures/runs.json")
+
+
+@dataclass(frozen=True)
+class Manifest:
+    """Run directories behind the figures (relative to the results root).
+
+    Parameters
+    ----------
+    gears_protocol
+        Headline runs on the GEARS split (baselines and GEARS seeds).
+    scgpt_embeddings
+        Run with the scGPT-embedding linear models.
+    scgpt_predictors
+        Predictors taken from ``scgpt_embeddings`` (the baselines come from
+        ``gears_protocol``).
+    ae_paper_copy
+        Ahlmann-Eltze protocol on the paper's data copy.
+    ae_scperturb
+        Ahlmann-Eltze protocol on the scPerturb copy.
+    """
+
+    gears_protocol: tuple[str, ...]
+    scgpt_embeddings: str
+    scgpt_predictors: tuple[str, ...]
+    ae_paper_copy: str
+    ae_scperturb: str
+
+
+def read_manifest(path: Path) -> Manifest:
+    """Read the figure run manifest.
+
+    Parameters
+    ----------
+    path
+        JSON file (``docs/figures/runs.json``).
+
+    Returns
+    -------
+    Manifest
+        Run directories.
+    """
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    figures = payload["figures"]
+    return Manifest(
+        gears_protocol=tuple(figures["gears_protocol"]),
+        scgpt_embeddings=str(figures["scgpt_embeddings"]["run"]),
+        scgpt_predictors=tuple(figures["scgpt_embeddings"]["predictors"]),
+        ae_paper_copy=str(figures["ae_paper_copy"]),
+        ae_scperturb=str(figures["ae_scperturb"]),
+    )
+
 
 # Published values, `test` doubles, mean (SD over 5 seeds): docs/RESULTS.md,
 # "Second protocol" > "Ours vs published", first table.
@@ -68,6 +114,7 @@ DEFAULT_RESULTS_ROOT = Path("results")
 DEFAULT_OUT = Path("docs/figures")
 DPI = 150
 METRIC = "pearson_delta"
+INTERVAL_SPREAD = "95% CI, bootstrap over perturbations stratified by split seed"
 AE_METRIC = "ae_l2"
 AE_SUBGROUP = "ae_test"
 SUBGROUPS = ("combo_seen0", "combo_seen1", "combo_seen2", "unseen_single")
@@ -85,6 +132,7 @@ COLOURS = {
     "linear": "#56B4E9",
     "linear_scgpt_gene": "#CC79A7",
     "linear_scgpt_pert": "#0072B2",
+    "linear_scgpt_both": "#E69F00",
     "gears": "#D55E00",
 }
 LABELS = {
@@ -93,6 +141,7 @@ LABELS = {
     "linear": "linear (PCA embeddings)",
     "linear_scgpt_gene": "linear + scGPT gene emb.",
     "linear_scgpt_pert": "linear + scGPT pert. emb.",
+    "linear_scgpt_both": "linear + scGPT both emb.",
     "gears": "GEARS",
 }
 AE_COLOURS = {
@@ -127,7 +176,7 @@ def _load(root: Path, run: str) -> list[BenchmarkResult]:
     return load_results(directory)
 
 
-def load_gears_protocol(root: Path) -> list[BenchmarkResult]:
+def load_gears_protocol(root: Path, manifest: Manifest) -> list[BenchmarkResult]:
     """Load the GEARS-protocol runs plus the scGPT-embedding linear models.
 
     Only ``linear_scgpt_*`` predictors are taken from the scGPT-embedding run,
@@ -137,17 +186,19 @@ def load_gears_protocol(root: Path) -> list[BenchmarkResult]:
     ----------
     root
         Results root directory.
+    manifest
+        Run directories.
 
     Returns
     -------
     list[BenchmarkResult]
         Newest result per predictor and seed, with ``all_common`` added.
     """
-    loaded = [r for run in GEARS_PROTOCOL_RUNS for r in _load(root, run)]
+    loaded = [r for run in manifest.gears_protocol for r in _load(root, run)]
     loaded += [
         r
-        for r in _load(root, SCGPT_EMBEDDING_RUN)
-        if r.predictor in SCGPT_EMBEDDING_PREDICTORS
+        for r in _load(root, manifest.scgpt_embeddings)
+        if r.predictor in manifest.scgpt_predictors
     ]
     return add_common_subgroup(latest_results(loaded))
 
@@ -178,10 +229,10 @@ def cpu_seconds(results: Sequence[BenchmarkResult]) -> pd.DataFrame:
 
 
 def _ratio_label(ratio: float) -> str:
-    """Round a large ratio down to two significant digits, e.g. "> 250,000x"."""
-    digits = int(np.floor(np.log10(ratio))) - 1
-    floor = int(np.floor(ratio / 10**digits) * 10**digits)
-    return f"> {floor:,}\u00d7"
+    """Round a ratio to two significant digits, e.g. "about 230,000x"."""
+    digits = max(int(np.floor(np.log10(ratio))) - 1, 0)
+    rounded = int(round(ratio / 10**digits) * 10**digits)
+    return f"about {rounded:,}\u00d7"
 
 
 def _style(ax: Axes) -> None:
@@ -214,6 +265,7 @@ def figure_accuracy_vs_compute(
         "linear": ("right", 0.0),
         "linear_scgpt_gene": ("right", -0.008),
         "linear_scgpt_pert": ("right", 0.0),
+        "linear_scgpt_both": ("right", 0.0),
         "gears": ("left", 0.0),
     }
     rows: list[FigureRow] = []
@@ -258,7 +310,7 @@ def figure_accuracy_vs_compute(
                 float(y),
                 float(low),
                 float(high),
-                "95% bootstrap CI over seeds",
+                INTERVAL_SPREAD,
                 int(acc["n_seeds"]),
                 "report",
             )
@@ -314,9 +366,12 @@ def figure_accuracy_vs_compute(
         0.01,
         0.01,
         "Pearson \u0394 on all_common: pairs with \u22651 gene seen in training, "
-        "where every model is defined. Mean of 3 split seeds; bars: 95% bootstrap\n"
-        "CI (y) and min-max (x). Laptop CPU. GEARS: whole runner process. "
-        "scGPT pretraining and the 5 CPU s embedding export not included.",
+        "where every model is defined. Mean of 3 split seeds. y bars: 95% CI "
+        "(perturbation bootstrap within split seeds);\nx bars: min-max over "
+        "seeds. Laptop CPU. GEARS: whole runner process; baselines: fit + "
+        "predict only (split preparation ~21 CPU s,\nshared). Train set only "
+        "for every model. scGPT pretraining and the 5 CPU s embedding export "
+        "not included.",
         fontsize=7.5,
         color="#555555",
     )
@@ -391,7 +446,7 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
                     float(y),
                     float(low),
                     float(high),
-                    "95% bootstrap CI over seeds",
+                    INTERVAL_SPREAD,
                     int(row["n_seeds"]),
                     "report",
                 )
@@ -400,7 +455,7 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
     ax.set_ylim(0, 1.0)
     ax.set_ylabel("Pearson \u0394 (higher is better)")
     ax.set_title(
-        "Per-subgroup accuracy, mean of 3 split seeds (95% bootstrap CI)",
+        "Per-subgroup accuracy, mean of 3 split seeds (95% CI)",
         loc="left",
         fontsize=11,
     )
@@ -411,7 +466,10 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
         0.01,
         0.01,
         "n/d: not defined (additive predicts a zero change when no gene of the "
-        "perturbation was seen). Norman 2019, GEARS simulation split.",
+        "perturbation was seen). Norman 2019, GEARS simulation split; all\n"
+        "models fit on the train set. 95% CI: bootstrap over perturbations "
+        "within split seeds. Subgroups as defined by GEARS (seen = train or "
+        "val single).",
         fontsize=7.5,
         color="#555555",
     )
@@ -434,7 +492,9 @@ def _ae_stats(
 
 
 def figure_reproduction(
-    paper_copy: Sequence[BenchmarkResult], scperturb: Sequence[BenchmarkResult]
+    paper_copy: Sequence[BenchmarkResult],
+    scperturb: Sequence[BenchmarkResult],
+    manifest: Manifest,
 ) -> tuple[Figure, list[FigureRow]]:
     """Published vs rerun L2 on the Ahlmann-Eltze double-perturbation protocol.
 
@@ -444,6 +504,8 @@ def figure_reproduction(
         Results on the paper's data copy (scFoundation preprocessing).
     scperturb
         Results on the scPerturb copy.
+    manifest
+        Run directories (recorded as the source of each value).
 
     Returns
     -------
@@ -467,7 +529,11 @@ def figure_reproduction(
             else:
                 results = paper_copy if key == "paper_copy" else scperturb
                 mean, sd, n_seeds = _ae_stats(results, predictor)
-                source = AE_PAPER_COPY_RUN if key == "paper_copy" else AE_SCPERTURB_RUN
+                source = (
+                    manifest.ae_paper_copy
+                    if key == "paper_copy"
+                    else manifest.ae_scperturb
+                )
             x = i + (j - 1) * width
             ax.bar(
                 x,
@@ -613,24 +679,35 @@ def main(argv: Sequence[str] | None = None) -> None:
         Command-line arguments (default: ``sys.argv``).
     """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--results-root", type=Path, default=DEFAULT_RESULTS_ROOT)
+    parser.add_argument(
+        "--results-root",
+        type=Path,
+        default=DEFAULT_RESULTS_ROOT,
+        help="Directory holding the run folders named in the manifest "
+        "(e.g. the extracted release tarball's results/)",
+    )
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = parser.parse_args(argv)
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     plt.rcParams.update({"font.size": 9.5, "axes.titleweight": "bold"})
 
-    gears_protocol = load_gears_protocol(args.results_root)
+    manifest = read_manifest(args.manifest)
+    gears_protocol = load_gears_protocol(args.results_root, manifest)
     summary = summarize(gears_protocol, metrics=[METRIC])
     compute = cpu_seconds(gears_protocol)
-    paper_copy = latest_results(_load(args.results_root, AE_PAPER_COPY_RUN))
-    scperturb = latest_results(_load(args.results_root, AE_SCPERTURB_RUN))
+    paper_copy = latest_results(_load(args.results_root, manifest.ae_paper_copy))
+    scperturb = latest_results(_load(args.results_root, manifest.ae_scperturb))
 
     rows: list[FigureRow] = []
     for name, (fig, plotted) in (
         ("accuracy_vs_compute.png", figure_accuracy_vs_compute(summary, compute)),
         ("subgroups.png", figure_subgroups(summary)),
-        ("ahlmann_eltze_reproduction.png", figure_reproduction(paper_copy, scperturb)),
+        (
+            "ahlmann_eltze_reproduction.png",
+            figure_reproduction(paper_copy, scperturb, manifest),
+        ),
     ):
         _save(fig, out / name)
         rows += plotted
