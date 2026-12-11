@@ -11,6 +11,7 @@ from sc_fm_bench.tasks.split_gears import (
     GEARS_COMPAT,
     SUBGROUPS,
     GearsCompat,
+    fit_seen_counts,
     from_gears_label,
     gears_simulation_split,
     simulation_split,
@@ -119,6 +120,36 @@ def test_matches_gears_oracle(seed: int) -> None:
     for name in SUBGROUPS:
         assert set(split.test_subgroup[name]) == {str(x) for x in test_sub[name]}
         assert set(split.val_subgroup[name]) == {str(x) for x in val_sub[name]}
+
+
+def test_subgroups_count_val_singles_as_seen_like_gears() -> None:
+    """Regression: "seen" means a train *or* val single, as in GEARS.
+
+    GEARS ``DataSplitter.split_data`` (commit f374e43, ``gears/data_utils.py``
+    L157-160) returns ``test_subgroup`` from the first ``get_simulation_split``
+    call, before that call's train part is re-split into train/val
+    (L161-164). A seen gene can therefore have its single perturbation in val
+    only. The port keeps this definition; ``fit_seen_counts`` gives the
+    stricter count against the set a model is fitted on.
+    """
+    found_val_only = False
+    for seed in (1, 2, 3, 7):
+        labels = synthetic_labels(n_genes=24, n_combos=80, seed=seed)
+        conditions = [to_gears_label(label) for label in labels]
+        _, _, _, test_sub, _ = _oracle(conditions, seed)
+        split = simulation_split(labels, seed=seed)
+        expected = {
+            from_gears_label(str(x)): name for name, xs in test_sub.items() for x in xs
+        }
+        assert split.test_subgroup == expected
+        train_only = fit_seen_counts(split, split.train)
+        both = fit_seen_counts(split, split.train + split.val)
+        for label, group in split.test_subgroup.items():
+            gears_seen = 0 if group == "unseen_single" else int(group[-1])
+            assert both[label] == gears_seen
+            assert train_only[label] <= gears_seen
+            found_val_only |= train_only[label] < gears_seen
+    assert found_val_only, "expected seen genes whose single is only in val"
 
 
 def test_partitions_are_disjoint_and_complete() -> None:

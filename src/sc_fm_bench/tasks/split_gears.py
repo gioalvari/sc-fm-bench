@@ -20,6 +20,15 @@ Here the legacy global RNG is replaced by an equivalent, local
 ``numpy.random.RandomState(seed)`` per draw, which produces the identical
 stream without touching global state.
 
+Test subgroups are returned by the *first* call (L157-160), before the
+train/val re-split (L161-164): a test gene counts as "seen" when it is in the
+first call's train gene set, whose single perturbations end up in train *or*
+val. GEARS itself trains on train only and uses val for epoch selection, so a
+"seen" gene of a ``combo_seen1``/``combo_seen2`` test pair may have its single
+perturbation only in val. This port keeps GEARS' definition;
+:func:`fit_seen_counts` counts seen genes against the set a model is actually
+fitted on.
+
 GEARS label format: ``"ctrl"`` (control), ``"A+ctrl"`` (single),
 ``"A+B"`` (combo). Adapters to and from the package convention
 (``"control"``, ``"A"``, ``"A+B"`` sorted) are provided.
@@ -419,3 +428,34 @@ def simulation_split(
     assert_disjoint_groups(result.train, result.val)
     assert_disjoint_groups(result.val, result.test)
     return result
+
+
+def fit_seen_counts(
+    split: PerturbationSplit, fit_labels: Sequence[str]
+) -> dict[str, int]:
+    """Count, per test perturbation, target genes with a single in the fit set.
+
+    GEARS' subgroup label (``combo_seen0/1/2``, ``unseen_single``) counts a
+    gene as seen when its single perturbation is in train *or* val (see the
+    module docstring). A model fitted on train only sees fewer of them; this
+    function gives the number it actually sees.
+
+    Parameters
+    ----------
+    split
+        Perturbation split in package labels.
+    fit_labels
+        Perturbations the model is fitted on (e.g. ``split.train`` or
+        ``split.train + split.val``).
+
+    Returns
+    -------
+    dict[str, int]
+        Test perturbation -> number of its target genes whose single
+        perturbation is in ``fit_labels``.
+    """
+    singles = {label for label in fit_labels if "+" not in label}
+    singles.discard(CONTROL_LABEL)
+    return {
+        label: sum(gene in singles for gene in label.split("+")) for label in split.test
+    }
