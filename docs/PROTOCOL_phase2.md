@@ -194,9 +194,20 @@ lymphoid/myeloid > non-blood.
 
 ## Decision rules
 
-- **Go/no-go 1 (week 2, not now):** C beats A0, with a chromosome-bootstrap
-  CI excluding 0, in at least 2 of the 4 erythroid/megakaryocyte traits, and
-  C beats the non-blood controls. Otherwise stop and write a negative note.
+- **Go/no-go 1 (week 2, not now; signed off 2026-12-11):** proceed only if
+  all three hold:
+  1. on the pooled erythroid/megakaryocyte group (39 unique loci; CMH-pooled
+     gene-level AUPRC and top-decile enrichment), C beats A0 with a
+     chromosome-block bootstrap 95% CI excluding 0;
+  2. on held-out-chromosome prediction of covariate-residualised MAGMA z, C
+     beats A0 with a CI excluding 0 in at least 2 of the 4
+     erythroid/megakaryocyte traits (RBC, MCH, PLT, MPV);
+  3. the C - A0 gain is larger on blood traits than on the non-blood
+     controls.
+
+  Per-trait fine-mapping results are reported as descriptive only. With 39
+  loci only large effects are detectable; if any condition fails, stop and
+  write a negative note.
 - **Checkpoint 2:** D2/D3 beat D1 on profile metrics in the strong subset.
 - **Noise ceiling:** agreement of measured-profile (arm C) scores between the
   K562 essential and GWPS screens on the genes in both.
@@ -286,7 +297,8 @@ gene-level AUPRC + top-decile enrichment, CMH-pooled across traits.
      (39 units);
    - (c) use the residualised-MAGMA-z arm per trait for go/no-go.
 
-   This needs a decision before week 2.
+   **Resolved 2026-12-11:** (b) as primary, combined with (c) on at least
+   2 of 4 traits and the blood-versus-control condition; see Decision rules.
 2. **The strong subset holds very few fine-mapped positives** (about 1-2 per
    trait), so genetics metrics inside the strong subset are not powered. The
    strong subset is used for checkpoint 2 (profile metrics) only.
