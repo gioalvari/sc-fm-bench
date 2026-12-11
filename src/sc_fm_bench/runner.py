@@ -67,7 +67,13 @@ from sc_fm_bench.metrics.ahlmann_eltze import ahlmann_eltze_metrics
 from sc_fm_bench.metrics.celleval import real_de_table, run_cell_eval
 from sc_fm_bench.metrics.de_recovery import de_recovery_at_matched_size, real_de_sets
 from sc_fm_bench.metrics.perturbation import per_perturbation_metrics, top_k_de_genes
-from sc_fm_bench.metrics.statistics import bootstrap_ci
+from sc_fm_bench.metrics.statistics import (
+    DEFAULT_N_RESAMPLES,
+    DEFAULT_RNG_SEED,
+    paired_bootstrap,
+    seed_range,
+    stratified_bootstrap_mean,
+)
 from sc_fm_bench.metrics.systema import (
     centroid_accuracy,
     pearson_delta_reference,
@@ -1367,14 +1373,16 @@ def latest_results(results: Sequence[BenchmarkResult]) -> list[BenchmarkResult]:
     return list(best.values())
 
 
-def _common_block(
-    indices: Sequence[int],
-    frames: Mapping[int, pd.DataFrame],
-    results: list[BenchmarkResult],
-) -> None:
-    present = [i for i in indices if i in frames]
-    if not present:
-        return
+def _common_labels(
+    present: Sequence[int], frames: Mapping[int, pd.DataFrame]
+) -> tuple[set[str], dict[int, dict[str, set[str]]], dict[str, list[str]]]:
+    """Shared perturbations, defined sets and ``all_common`` labels per metric.
+
+    Returns ``(shared, defined, common)``: perturbations scored by every
+    result, per result and metric the defined perturbations among them, and
+    per metric the perturbations defined for every result that has at least
+    one defined value.
+    """
     shared = set.intersection(*(set(frames[i].index) for i in present))
     columns = sorted(
         {c for i in present for c in frames[i].columns if c != SUBGROUP_COL}
@@ -1391,10 +1399,22 @@ def _common_block(
     for column in columns:
         sets = [defined[i][column] for i in present if defined[i].get(column)]
         common[column] = sorted(set.intersection(*sets)) if sets else []
+    return shared, defined, common
+
+
+def _common_block(
+    indices: Sequence[int],
+    frames: Mapping[int, pd.DataFrame],
+    results: list[BenchmarkResult],
+) -> None:
+    present = [i for i in indices if i in frames]
+    if not present:
+        return
+    shared, defined, common = _common_labels(present, frames)
     for i in present:
         metrics: dict[str, float | None] = {}
         n_defined: dict[str, int] = {}
-        for column in columns:
+        for column in common:
             labels = common[column] if defined[i].get(column) else []
             n_defined[column] = len(labels)
             value = frames[i].loc[labels, column].mean() if labels else np.nan
@@ -1453,12 +1473,134 @@ def add_common_subgroup(results: Sequence[BenchmarkResult]) -> list[BenchmarkRes
     return out
 
 
+INTERVAL_PERTURBATION = "perturbation"
+INTERVAL_SEED_RANGE = "seed_range"
+INTERVALS = (INTERVAL_PERTURBATION, INTERVAL_SEED_RANGE)
+INTERVAL_LABELS = {
+    INTERVAL_PERTURBATION: (
+        "[95% CI: bootstrap over perturbations, stratified by split seed, "
+        "mean of per-seed means]"
+    ),
+    INTERVAL_SEED_RANGE: "[min, max of the per-seed means]",
+}
+# Metrics where a lower value is better (errors); all others: higher is better.
+LOWER_IS_BETTER_PREFIXES = ("mse", "ae_l2")
+LONG_COLUMNS = (
+    "dataset",
+    "predictor",
+    "subgroup",
+    "metric",
+    "seed",
+    "split_seed",
+    "perturbation",
+    "value",
+)
+
+
+def lower_is_better(metric: str) -> bool:
+    """Return whether a smaller value of ``metric`` is better.
+
+    Parameters
+    ----------
+    metric
+        Metric name.
+
+    Returns
+    -------
+    bool
+        ``True`` for error metrics (``mse*``, ``ae_l2``).
+    """
+    return metric.startswith(LOWER_IS_BETTER_PREFIXES)
+
+
+def per_perturbation_values(
+    results: Sequence[BenchmarkResult], metrics: Sequence[str]
+) -> pd.DataFrame:
+    """Per-perturbation values in long format, per subgroup incl. ``all_common``.
+
+    Uses the newest run per key (:func:`latest_results`) and the same
+    ``all_common`` sets as :func:`add_common_subgroup`, so the mean of the
+    per-seed means of these values equals the reported subgroup means.
+
+    Parameters
+    ----------
+    results
+        Result artifacts with per-perturbation parquet files.
+    metrics
+        Metric columns to extract.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns :data:`LONG_COLUMNS`; one row per (result, subgroup, metric,
+        perturbation), ``value`` NaN where undefined. Results without a
+        parquet file contribute no rows.
+    """
+    latest = latest_results(results)
+    frames: dict[int, pd.DataFrame] = {}
+    groups: dict[tuple[str, str, int], list[int]] = {}
+    for i, result in enumerate(latest):
+        path = result.per_perturbation_path
+        if path and Path(path).is_file():
+            frames[i] = pd.read_parquet(path)
+        key = (result.dataset, result.split_type, result.split_seed)
+        groups.setdefault(key, []).append(i)
+    parts: list[pd.DataFrame] = []
+    for indices in groups.values():
+        present = [i for i in indices if i in frames]
+        if not present:
+            continue
+        _, defined, common = _common_labels(present, frames)
+        for i in present:
+            result, frame = latest[i], frames[i]
+            blocks: dict[str, pd.Index] = {ALL_SUBGROUP: frame.index}
+            for name, block in frame.groupby(SUBGROUP_COL):
+                blocks[str(name)] = block.index
+            for metric in metrics:
+                if metric not in frame:
+                    continue
+                labelled = dict(blocks)
+                has_values = bool(defined[i].get(metric))
+                labelled[ALL_COMMON_SUBGROUP] = pd.Index(
+                    common.get(metric, []) if has_values else []
+                )
+                for subgroup, index in labelled.items():
+                    values = frame.loc[index, metric].to_numpy(dtype=float)
+                    parts.append(
+                        pd.DataFrame(
+                            {
+                                "dataset": result.dataset,
+                                "predictor": result.predictor,
+                                "subgroup": subgroup,
+                                "metric": metric,
+                                "seed": result.seed,
+                                "split_seed": result.split_seed,
+                                "perturbation": index.astype(str),
+                                "value": values,
+                            }
+                        )
+                    )
+    if not parts:
+        return pd.DataFrame(columns=list(LONG_COLUMNS))
+    return pd.concat(parts, ignore_index=True)
+
+
+def _strata(block: pd.DataFrame) -> list[np.ndarray]:
+    """Per-(seed, split seed) value arrays of one long-format block."""
+    return [
+        part["value"].to_numpy(dtype=float)
+        for _, part in block.groupby(["seed", "split_seed"], sort=True)
+    ]
+
+
 def summarize(
     results: Sequence[BenchmarkResult],
     metrics: Sequence[str] = HEADLINE_METRICS,
-    n_resamples: int = 1_000,
+    n_resamples: int = DEFAULT_N_RESAMPLES,
+    interval: str = INTERVAL_PERTURBATION,
+    seed: int = DEFAULT_RNG_SEED,
 ) -> pd.DataFrame:
-    """Aggregate results across seeds with 95% bootstrap CIs.
+    """Aggregate results across seeds: mean of per-seed means and an interval.
 
     Repeated runs of the same (dataset, predictor, seed, split) are reduced to
     the newest one first (:func:`latest_results`).
@@ -1470,21 +1612,33 @@ def summarize(
     metrics
         Metric names to summarise.
     n_resamples
-        Bootstrap resamples (resampling seeds, not perturbations).
+        Bootstrap resamples for ``interval="perturbation"``.
+    interval
+        ``"perturbation"`` (default): 95% percentile interval from a
+        bootstrap over perturbations, resampled within each split seed
+        (:func:`~sc_fm_bench.metrics.statistics.stratified_bootstrap_mean`;
+        needs the per-perturbation parquet files, NaN otherwise).
+        ``"seed_range"``: min and max of the per-seed means (with 3 seeds, a
+        bootstrap over seeds is about this range, not a 95% interval).
+    seed
+        RNG seed of the bootstrap.
 
     Returns
     -------
     pandas.DataFrame
         One row per (dataset, predictor, subgroup, metric) with ``mean``,
-        ``ci_low``, ``ci_high``, ``n_seeds``, ``n_perturbations`` (maximum
-        over seeds), ``n_defined`` (minimum over seeds of perturbations with a
-        defined value), and ``n_defined_total`` / ``n_total``: defined and
-        all (perturbation, seed) pairs summed over seeds. Splits that vary
-        with the seed have different subgroup sizes, so only the totals give
-        a consistent defined fraction.
+        ``ci_low``, ``ci_high``, ``interval``, ``n_seeds``,
+        ``n_perturbations`` (maximum over seeds), ``n_defined`` (minimum over
+        seeds of perturbations with a defined value), and ``n_defined_total``
+        / ``n_total``: defined and all (perturbation, seed) pairs summed over
+        seeds. Splits that vary with the seed have different subgroup sizes,
+        so only the totals give a consistent defined fraction.
     """
+    if interval not in INTERVALS:
+        raise ValueError(f"interval must be one of {INTERVALS}, got {interval!r}")
+    latest = latest_results(results)
     rows: list[dict[str, Any]] = []
-    for result in latest_results(results):
+    for result in latest:
         for subgroup, subgroup_metrics in result.metrics.items():
             for metric in metrics:
                 rows.append(
@@ -1501,13 +1655,33 @@ def summarize(
                         ),
                     }
                 )
-    return _aggregate_seeds(rows, n_resamples)
+    summary = _aggregate_seeds(rows)
+    if interval == INTERVAL_SEED_RANGE or summary.empty:
+        return summary
+    long = per_perturbation_values(latest, metrics)
+    keys = ["dataset", "predictor", "subgroup", "metric"]
+    bounds: dict[tuple[str, ...], tuple[float, float]] = {}
+    for key, block in long.groupby(keys, sort=True):
+        _, low, high = stratified_bootstrap_mean(
+            _strata(block), n_resamples=n_resamples, seed=seed
+        )
+        bounds[tuple(str(part) for part in key)] = (low, high)
+    nan = (float("nan"), float("nan"))
+    found = [
+        bounds.get(tuple(str(row[k]) for k in keys), nan)
+        for _, row in summary.iterrows()
+    ]
+    summary["ci_low"] = [low for low, _ in found]
+    summary["ci_high"] = [high for _, high in found]
+    summary["interval"] = INTERVAL_PERTURBATION
+    return summary
 
 
 SUMMARY_COLUMNS = (
     "mean",
     "ci_low",
     "ci_high",
+    "interval",
     "n_seeds",
     "n_perturbations",
     "n_defined",
@@ -1516,8 +1690,8 @@ SUMMARY_COLUMNS = (
 )
 
 
-def _aggregate_seeds(rows: list[dict[str, Any]], n_resamples: int) -> pd.DataFrame:
-    """Reduce per-seed rows to mean, bootstrap CI and defined counts."""
+def _aggregate_seeds(rows: list[dict[str, Any]]) -> pd.DataFrame:
+    """Reduce per-seed rows to mean, min-max range and defined counts."""
     columns = ["dataset", "predictor", "subgroup", "metric"]
     extra = ["comparable"] if rows and "comparable" in rows[0] else []
     if not rows:
@@ -1526,14 +1700,14 @@ def _aggregate_seeds(rows: list[dict[str, Any]], n_resamples: int) -> pd.DataFra
     out: list[dict[str, Any]] = []
     for key, block in frame.groupby(columns, sort=True):
         values = block["value"].dropna().to_numpy(dtype=float)
-        low = high = float("nan")
-        if values.size >= 2:
-            low, high = bootstrap_ci(values, n_resamples=n_resamples)
+        nan = float("nan")
+        low, high = seed_range(values) if values.size >= 2 else (nan, nan)
         row = {
             **dict(zip(columns, key, strict=True)),
             "mean": float(values.mean()) if values.size else float("nan"),
             "ci_low": low,
             "ci_high": high,
+            "interval": INTERVAL_SEED_RANGE,
             "n_seeds": int(values.size),
             "n_perturbations": int(block["n_perturbations"].max()),
             "n_defined": int(block["n_defined"].min()),
@@ -1544,6 +1718,169 @@ def _aggregate_seeds(rows: list[dict[str, Any]], n_resamples: int) -> pd.DataFra
             row[name] = bool(block[name].all())
         out.append(row)
     return pd.DataFrame(out)
+
+
+COMPARISON_COLUMNS = (
+    "dataset",
+    "subgroup",
+    "metric",
+    "a",
+    "b",
+    "n_seeds",
+    "n_pairs",
+    "mean_a",
+    "mean_b",
+    "mean_diff",
+    "ci_low",
+    "ci_high",
+    "wins_a",
+    "wins_b",
+    "ties",
+    "lower_is_better",
+)
+
+
+def compare_predictors(
+    results: Sequence[BenchmarkResult],
+    a: str,
+    b: str,
+    metrics: Sequence[str] = HEADLINE_METRICS,
+    subgroups: Sequence[str] | None = None,
+    n_resamples: int = DEFAULT_N_RESAMPLES,
+    seed: int = DEFAULT_RNG_SEED,
+) -> pd.DataFrame:
+    """Paired comparison of predictor ``a`` against ``b``, per subgroup.
+
+    For every (seed, split seed) and perturbation where both are defined,
+    ``a - b`` is computed; the estimate is the mean of per-seed mean
+    differences, the 95% interval a bootstrap over perturbations stratified
+    by split seed (:func:`~sc_fm_bench.metrics.statistics.paired_bootstrap`),
+    and win counts say on how many pairs each is better (lower is better for
+    :func:`lower_is_better` metrics). ``all_common`` uses the common set of
+    every loaded predictor, as in :func:`summarize`.
+
+    Parameters
+    ----------
+    results
+        Result artifacts (both predictors, same splits).
+    a
+        Predictor A.
+    b
+        Predictor B.
+    metrics
+        Metric names.
+    subgroups
+        Subgroups to keep (default: all found).
+    n_resamples
+        Bootstrap resamples.
+    seed
+        RNG seed of the bootstrap.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns :data:`COMPARISON_COLUMNS`.
+
+    Raises
+    ------
+    ValueError
+        If ``a`` or ``b`` has no per-perturbation values.
+    """
+    long = per_perturbation_values(results, metrics)
+    for name in (a, b):
+        if not (long["predictor"] == name).any():
+            raise ValueError(f"No per-perturbation results for predictor {name!r}")
+    keys = ["dataset", "subgroup", "metric", "seed", "split_seed", "perturbation"]
+    left = long[long["predictor"] == a].set_index(keys)["value"]
+    right = long[long["predictor"] == b].set_index(keys)["value"]
+    paired = pd.concat([left.rename("a"), right.rename("b")], axis=1, join="inner")
+    paired = paired.reset_index()
+    if subgroups is not None:
+        paired = paired[paired["subgroup"].isin(list(subgroups))]
+    rows: list[dict[str, Any]] = []
+    for (dataset, subgroup, metric), block in paired.groupby(
+        ["dataset", "subgroup", "metric"], sort=True
+    ):
+        parts = [part for _, part in block.groupby(["seed", "split_seed"], sort=True)]
+        lower = lower_is_better(str(metric))
+        comparison = paired_bootstrap(
+            [part["a"].to_numpy(dtype=float) for part in parts],
+            [part["b"].to_numpy(dtype=float) for part in parts],
+            higher_is_better=not lower,
+            n_resamples=n_resamples,
+            seed=seed,
+        )
+        rows.append(
+            {
+                "dataset": dataset,
+                "subgroup": subgroup,
+                "metric": metric,
+                "a": a,
+                "b": b,
+                "n_seeds": comparison.n_strata,
+                "n_pairs": comparison.n_pairs,
+                "mean_a": comparison.mean_a,
+                "mean_b": comparison.mean_b,
+                "mean_diff": comparison.mean_diff,
+                "ci_low": comparison.ci_low,
+                "ci_high": comparison.ci_high,
+                "wins_a": comparison.wins_a,
+                "wins_b": comparison.wins_b,
+                "ties": comparison.ties,
+                "lower_is_better": lower,
+            }
+        )
+    return pd.DataFrame(rows, columns=list(COMPARISON_COLUMNS))
+
+
+def format_comparison(comparison: pd.DataFrame) -> str:
+    """Render :func:`compare_predictors` output as a Markdown table.
+
+    Parameters
+    ----------
+    comparison
+        Output of :func:`compare_predictors`.
+
+    Returns
+    -------
+    str
+        One row per (dataset, subgroup, metric): ``n`` pairs, both means,
+        ``A - B [95% CI]`` and ``A better / B better / ties``.
+    """
+    if comparison.empty:
+        return "No paired values found."
+    a, b = comparison["a"].iloc[0], comparison["b"].iloc[0]
+    header = [
+        "dataset",
+        "subgroup",
+        "metric",
+        "n pairs (seeds)",
+        a,
+        b,
+        f"{a} - {b} [95% CI]",
+        f"{a} better / {b} better / ties",
+    ]
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "|" + "|".join("---" for _ in header) + "|",
+    ]
+    for row in comparison.to_dict("records"):
+        direction = " (lower better)" if row["lower_is_better"] else ""
+        diff = f"{row['mean_diff']:+.3f}"
+        if np.isfinite(row["ci_low"]):
+            diff += f" [{row['ci_low']:+.3f}, {row['ci_high']:+.3f}]"
+        cells = [
+            str(row["dataset"]),
+            str(row["subgroup"]),
+            f"{row['metric']}{direction}",
+            f"{row['n_pairs']} ({row['n_seeds']})",
+            f"{row['mean_a']:.3f}",
+            f"{row['mean_b']:.3f}",
+            diff,
+            f"{row['wins_a']} / {row['wins_b']} / {row['ties']}",
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
 
 
 def is_pred_de_metric(name: str) -> bool:
@@ -1574,9 +1911,11 @@ def is_pred_de_metric(name: str) -> bool:
 def summarize_cell_eval(
     results: Sequence[BenchmarkResult],
     metrics: Sequence[str] = CELL_EVAL_REPORT_METRICS,
-    n_resamples: int = 1_000,
 ) -> pd.DataFrame:
-    """Aggregate cell-eval summaries across seeds with 95% bootstrap CIs.
+    """Aggregate cell-eval summaries across seeds: mean and min-max range.
+
+    The result files hold one cell-eval value per seed, so the interval is
+    the min-max range of the per-seed values (``interval="seed_range"``).
 
     cell-eval values are means over all test perturbations (subgroup
     ``"all"``). Metrics for which :func:`is_pred_de_metric` holds are masked
@@ -1589,8 +1928,6 @@ def summarize_cell_eval(
         Result artifacts (reduced to the newest run per key first).
     metrics
         cell-eval metric names to summarise.
-    n_resamples
-        Bootstrap resamples (resampling seeds).
 
     Returns
     -------
@@ -1628,7 +1965,7 @@ def summarize_cell_eval(
                 "comparable",
             ]
         )
-    return _aggregate_seeds(rows, n_resamples)
+    return _aggregate_seeds(rows)
 
 
 def _defined_counts(row: pd.Series) -> tuple[int, int]:
@@ -1651,7 +1988,8 @@ def format_table(summary: pd.DataFrame, show_defined: bool = False) -> str:
     Returns
     -------
     str
-        Markdown table with ``mean [ci_low, ci_high]`` per metric, followed
+        Markdown table with ``mean [ci_low, ci_high]`` per metric (the
+        interval named by the summary's ``interval`` column), followed
         by ``(k/n)`` when only ``k`` of ``n`` (perturbation, seed) pairs,
         summed over seeds, have a defined value. ``n_pert`` is the largest
         per-seed count. Metrics flagged ``comparable=False`` are shown as

@@ -69,6 +69,40 @@ def test_prepare_run_report(tmp_path: Path) -> None:
     assert full.exit_code == 0
     assert "de_overlap_at_k" in full.output and "de_average_precision" in full.output
     assert "cell-eval (subgroup all)" not in full.output
+    assert "stratified by split seed" in full.output
+    ranged = runner.invoke(
+        app,
+        [
+            "report",
+            str(tmp_path / "results"),
+            "--no-cell-eval",
+            "--interval",
+            "seed_range",
+        ],
+    )
+    assert ranged.exit_code == 0 and "min, max of the per-seed means" in ranged.output
+    bad = runner.invoke(app, ["report", str(tmp_path / "results"), "--interval", "x"])
+    assert bad.exit_code != 0
+    compared = runner.invoke(
+        app,
+        [
+            "compare",
+            str(tmp_path / "results"),
+            "--a",
+            "additive",
+            "--b",
+            "linear",
+            "--n-resamples",
+            "200",
+        ],
+    )
+    assert compared.exit_code == 0, compared.output
+    assert "| synthetic | all_common | pearson_delta |" in compared.output
+    assert "mse_top20de (lower better)" in compared.output
+    missing = runner.invoke(
+        app, ["compare", str(tmp_path / "results"), "--a", "nope", "--b", "linear"]
+    )
+    assert missing.exit_code != 0
 
 
 def test_evaluate_command(tmp_path: Path) -> None:

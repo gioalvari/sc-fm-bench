@@ -435,7 +435,7 @@ def test_cell_eval_table_marks_pred_de_metrics(
         }
     )
     metrics = ["de_nsig_counts_real", "de_nsig_counts_pred"]
-    summary = runner.summarize_cell_eval([mean_only, cells], metrics, n_resamples=10)
+    summary = runner.summarize_cell_eval([mean_only, cells], metrics)
     table = runner.format_table(summary)
     additive = [line for line in table.splitlines() if "| additive |" in line][0]
     fm = [line for line in table.splitlines() if "| fm |" in line][0]
@@ -656,3 +656,75 @@ def test_score_predictions_adds_ae_metrics(synthetic_config: BenchmarkConfig) ->
     assert "ae_l2" not in plain.columns
     scored = runner.score_predictions(prepared, pred, ae_n_genes=10)
     assert np.allclose(scored["ae_l2"], 0.0)
+
+
+def test_perturbation_intervals_match_reported_means(
+    synthetic_config: BenchmarkConfig,
+) -> None:
+    """Long values reproduce every reported mean; intervals bracket them."""
+    config = synthetic_config.model_copy(
+        update={
+            "split": synthetic_config.split.model_copy(update={"vary_with_seed": True})
+        }
+    )
+    results = runner.add_common_subgroup(runner.run_benchmark(config))
+    metrics = ["pearson_delta", "mse_top20de"]
+    long = runner.per_perturbation_values(results, metrics)
+    per_seed = (
+        long.dropna(subset=["value"])
+        .groupby(["predictor", "subgroup", "metric", "seed"])["value"]
+        .mean()
+    )
+    for result in results:
+        for subgroup, values in result.metrics.items():
+            for metric in metrics:
+                expected = values.get(metric)
+                key = (result.predictor, subgroup, metric, result.seed)
+                if expected is None:
+                    assert key not in per_seed.index
+                else:
+                    assert per_seed.loc[key] == pytest.approx(expected)
+    summary = runner.summarize(results, metrics, n_resamples=200)
+    assert set(summary["interval"]) == {runner.INTERVAL_PERTURBATION}
+    defined = summary.dropna(subset=["ci_low"])
+    assert not defined.empty
+    assert (defined["ci_low"] <= defined["mean"] + 1e-12).all()
+    assert (defined["mean"] <= defined["ci_high"] + 1e-12).all()
+    again = runner.summarize(results, metrics, n_resamples=200)
+    pd.testing.assert_frame_equal(summary, again)
+    ranged = runner.summarize(results, metrics, interval=runner.INTERVAL_SEED_RANGE)
+    assert set(ranged["interval"]) == {runner.INTERVAL_SEED_RANGE}
+    with pytest.raises(ValueError, match="interval"):
+        runner.summarize(results, metrics, interval="seeds")
+    assert runner.per_perturbation_values([], metrics).empty
+
+
+def test_compare_predictors_paired(synthetic_config: BenchmarkConfig) -> None:
+    """Paired differences equal the difference of means on the paired set."""
+    results = runner.add_common_subgroup(runner.run_benchmark(synthetic_config))
+    table = runner.compare_predictors(
+        results,
+        "additive",
+        "train_mean",
+        metrics=["pearson_delta", "mse_top20de"],
+        n_resamples=200,
+    )
+    common = table[
+        (table.subgroup == "all_common") & (table.metric == "pearson_delta")
+    ].iloc[0]
+    assert common.mean_diff == pytest.approx(common.mean_a - common.mean_b)
+    assert common.wins_a + common.wins_b + common.ties == common.n_pairs
+    assert common.ci_low <= common.mean_diff <= common.ci_high
+    mse = table[(table.subgroup == "all") & (table.metric == "mse_top20de")].iloc[0]
+    assert bool(mse.lower_is_better)
+    same = runner.compare_predictors(
+        results, "linear", "linear", metrics=["pearson_delta"], subgroups=["all"]
+    )
+    assert list(same.subgroup) == ["all"]
+    assert same.mean_diff.iloc[0] == 0.0 and same.ties.iloc[0] == same.n_pairs.iloc[0]
+    text = runner.format_comparison(table)
+    assert "additive - train_mean [95% CI]" in text
+    assert runner.format_comparison(table.iloc[0:0]) == "No paired values found."
+    with pytest.raises(ValueError, match="nope"):
+        runner.compare_predictors(results, "nope", "linear")
+    assert runner.lower_is_better("ae_l2") and not runner.lower_is_better("pearson")

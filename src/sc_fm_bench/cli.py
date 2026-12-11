@@ -10,14 +10,21 @@ from sc_fm_bench.data.harmonize import SYNTHETIC_KEY
 from sc_fm_bench.data.registry import DATASETS
 from sc_fm_bench.logging import get_logger
 from sc_fm_bench.metrics.ahlmann_eltze import AE_METRIC_COLUMNS
+from sc_fm_bench.metrics.statistics import DEFAULT_N_RESAMPLES
 from sc_fm_bench.models.predictors import PREDICTORS
 from sc_fm_bench.results import BenchmarkResult
 from sc_fm_bench.runner import (
     CELL_EVAL_REPORT_METRICS,
     HEADLINE_METRICS,
+    INTERVAL_LABELS,
+    INTERVAL_PERTURBATION,
+    INTERVAL_SEED_RANGE,
+    INTERVALS,
     add_common_subgroup,
+    compare_predictors,
     evaluate_external,
     export_split,
+    format_comparison,
     format_table,
     latest_results,
     load_raw,
@@ -32,8 +39,8 @@ from sc_fm_bench.runner import (
 )
 
 app = typer.Typer(
-    help="Reproducible audit of single-cell foundation models for perturbation "
-    "prediction.",
+    help="Perturbation-effect prediction benchmark: baselines, external "
+    "models, paired comparisons.",
     no_args_is_help=True,
 )
 logger = get_logger(__name__)
@@ -101,13 +108,22 @@ def _tables(
     metrics: list[str],
     cell_eval_metrics: list[str] | None,
     show_defined: bool = False,
+    interval: str = INTERVAL_PERTURBATION,
+    n_resamples: int = DEFAULT_N_RESAMPLES,
 ) -> str:
     """Render the per-subgroup table and, if requested, the cell-eval table."""
-    text = format_table(summarize(results, metrics), show_defined=show_defined)
+    summary = summarize(results, metrics, n_resamples=n_resamples, interval=interval)
+    text = f"Mean of per-seed means {INTERVAL_LABELS[interval]}"
+    if interval == INTERVAL_PERTURBATION:
+        text += f", {n_resamples:,} resamples"
+    text += "\n" + format_table(summary, show_defined=show_defined)
     if cell_eval_metrics:
         cell_eval = summarize_cell_eval(results, cell_eval_metrics)
         if not cell_eval.empty:
-            text += f"\n\n{CELL_EVAL_TABLE_NOTE}\n" + format_table(cell_eval)
+            text += (
+                f"\n\n{CELL_EVAL_TABLE_NOTE} Mean of per-seed values "
+                f"{INTERVAL_LABELS[INTERVAL_SEED_RANGE]}.\n" + format_table(cell_eval)
+            )
     return text
 
 
@@ -200,23 +216,91 @@ def report(
     show_defined: bool = typer.Option(
         False, "--show-defined", help="Always show (defined/total) counts"
     ),
+    interval: str = typer.Option(
+        INTERVAL_PERTURBATION,
+        help="perturbation: 95% CI from a bootstrap over perturbations "
+        "stratified by split seed; seed_range: min-max of per-seed means",
+    ),
+    n_resamples: int = typer.Option(DEFAULT_N_RESAMPLES, min=1),
 ) -> None:
-    """Summarise result artifacts: mean and 95% bootstrap CI across seeds.
+    """Summarise result artifacts: mean of per-seed means and an interval.
 
-    Several directories can be given (e.g. a baseline run and external-model
-    runs). Only the newest run per (predictor, seed, split) is used, so a
-    result found twice is counted once, and an
-    ``all_common`` row compares predictors on a shared perturbation set.
-    cell-eval metrics derived from predicted-cell DE are shown as ``n/c`` for
-    mean-only predictors (``cell_level_model`` false).
+    The default interval is a 95% percentile interval from a bootstrap over
+    perturbations, resampled within each split seed (10,000 resamples, fixed
+    RNG seed). Several directories can be given (e.g. a baseline run and
+    external-model runs). Only the newest run per (predictor, seed, split) is
+    used, so a result found twice is counted once, and an ``all_common`` row
+    compares predictors on a shared perturbation set. cell-eval metrics
+    derived from predicted-cell DE are shown as ``n/c`` for mean-only
+    predictors (``cell_level_model`` false).
     """
-    loaded = [r for directory in results_dirs for r in load_results(directory)]
-    results = add_common_subgroup(latest_results(loaded))
+    if interval not in INTERVALS:
+        raise typer.BadParameter(f"--interval must be one of {INTERVALS}")
+    results = _load(results_dirs)
     typer.echo(
         _tables(
             results,
             metric,
             cell_eval_metric if cell_eval else None,
             show_defined=show_defined,
+            interval=interval,
+            n_resamples=n_resamples,
         )
+    )
+
+
+def _load(results_dirs: list[Path]) -> list[BenchmarkResult]:
+    """Load result directories, keep the newest run per key, add all_common."""
+    loaded = [r for directory in results_dirs for r in load_results(directory)]
+    return add_common_subgroup(latest_results(loaded))
+
+
+COMPARE_METRICS = [
+    "pearson_delta",
+    "pearson_delta_top20de",
+    "mse_top20de",
+    "de_average_precision",
+]
+
+
+@app.command()
+def compare(
+    results_dirs: list[Path] = typer.Argument(
+        ...,
+        exists=True,
+        file_okay=False,
+        help="Result directories with both predictors (searched recursively)",
+    ),
+    a: str = typer.Option(..., "--a", help="Predictor A"),
+    b: str = typer.Option(..., "--b", help="Predictor B"),
+    metric: list[str] = typer.Option(
+        COMPARE_METRICS, help="Metrics to compare (repeatable)"
+    ),
+    subgroup: list[str] | None = typer.Option(
+        None, help="Subgroups to show (repeatable; default all)"
+    ),
+    n_resamples: int = typer.Option(DEFAULT_N_RESAMPLES, min=1),
+) -> None:
+    """Paired comparison A - B per perturbation, per subgroup.
+
+    On the perturbations where both are defined: mean of per-seed mean
+    differences, a 95% interval from a bootstrap over perturbations
+    stratified by split seed, and win counts (lower is better for MSE/L2).
+    """
+    try:
+        comparison = compare_predictors(
+            _load(results_dirs),
+            a,
+            b,
+            metrics=metric,
+            subgroups=subgroup or None,
+            n_resamples=n_resamples,
+        )
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    typer.echo(
+        f"Paired difference {a} - {b} per perturbation: mean of per-seed mean "
+        f"differences, 95% CI from {n_resamples:,} bootstrap resamples of "
+        "perturbations stratified by split seed. Wins: pairs where each "
+        "predictor is better (ties: equal values).\n" + format_comparison(comparison)
     )
