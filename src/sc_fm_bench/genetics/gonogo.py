@@ -7,6 +7,12 @@ the fixed chromosome groups, computes the pre-registered metrics with a
 chromosome block bootstrap, evaluates the signed-off go/no-go 1 rule and
 writes ``results.json`` and ``scores.parquet`` under the configured
 ``out_dir``. Predicted arms (D, E) are not built here.
+
+Post hoc, exploratory (added 2026-12-13, after the go/no-go 1 outcome, not
+part of the signed-off rule): the pooled fine-mapping evaluation reports the
+chance level of each group (AUPRC of a random ranking = share of positive
+genes) and a positive-control arm ``MAGMA_z`` that ranks genes by their raw
+MAGMA z, to show whether the test can detect a known signal at all.
 """
 
 import argparse
@@ -54,6 +60,8 @@ logger = get_logger(__name__)
 PRIMARY_ARMS = ("B", "C")
 BLOOD_GROUPS = ("erythroid_megakaryocyte", "lymphoid_myeloid")
 DECISIVE_GROUP = "erythroid_megakaryocyte"
+# Post hoc positive control: rank genes by the raw MAGMA z (column ``y``).
+MAGMA_Z_ARM = "MAGMA_z"
 
 
 @dataclass(frozen=True)
@@ -474,6 +482,12 @@ def pooled_fine_mapping(
         "units": int(rows["unit_id"].nunique()),
         "genes": len(rows),
         "positives": int(labels.sum()),
+        # Post hoc: expected AUPRC of a random ranking (share of positives)
+        # and the mean of the per-locus shares (chance for mean_locus_ap).
+        "chance_auprc": round(float(labels.mean()), 6),
+        "chance_mean_locus_ap": round(
+            float(rows.groupby("locus_id")["label"].mean().mean()), 6
+        ),
         "arms": {},
     }
     for arm in ("A0", *arms):
@@ -501,6 +515,77 @@ def pooled_fine_mapping(
             )
         out["arms"][arm] = entry
     return out
+
+
+def positive_control_scores(scores: pd.DataFrame) -> pd.DataFrame:
+    """Return the post hoc ``MAGMA_z`` arm: genes ranked by their raw MAGMA z.
+
+    Parameters
+    ----------
+    scores
+        Output of :func:`score_traits`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The A0 rows with ``arm`` set to :data:`MAGMA_Z_ARM` and ``yhat`` set
+        to the observed z (``y``), so they cover the same genes as A0.
+    """
+    rows = scores[scores["arm"] == "A0"].copy()
+    rows["arm"] = MAGMA_Z_ARM
+    rows["yhat"] = rows["y"]
+    return rows
+
+
+def positive_control(
+    truth: pd.DataFrame,
+    scores: pd.DataFrame,
+    arms: Sequence[str],
+    traits: Sequence[str],
+    group_of: dict[str, str],
+    config: Week2Config,
+    samples: list[np.ndarray],
+) -> dict[str, Any]:
+    """Pooled fine-mapping of the post hoc ``MAGMA_z`` arm against A0.
+
+    Uses the same genes, units and chromosome resamples as the primary
+    pooled evaluation (the fine-mapping table is built with every primary
+    arm, so genes without a score in one of them are dropped as there).
+
+    Parameters
+    ----------
+    truth
+        Fine-mapping truth rows.
+    scores
+        Output of :func:`score_traits`.
+    arms
+        Primary arms other than A0.
+    traits
+        Trait names with fine-mapping truth.
+    group_of
+        Trait name -> group.
+    config
+        Week 2 configuration.
+    samples
+        Chromosome resamples.
+
+    Returns
+    -------
+    dict
+        Group -> :func:`pooled_fine_mapping` output for arms A0 and
+        ``MAGMA_z`` (with ``chance_auprc``).
+    """
+    with_pc = pd.concat([scores, positive_control_scores(scores)], ignore_index=True)
+    fm = fine_mapping_table(
+        truth, with_pc, ["A0", *arms, MAGMA_Z_ARM], config.metrics.top_fraction
+    )
+    units = pooled_unit_genes(fm, traits, group_of, config.unit_priority)
+    return {
+        group: pooled_fine_mapping(
+            rows, [MAGMA_Z_ARM], samples, config.metrics.ci_level
+        )
+        for group, rows in units.items()
+    }
 
 
 def per_trait_fine_mapping(fm: pd.DataFrame, arms: Sequence[str]) -> pd.DataFrame:
@@ -785,6 +870,9 @@ def run_week2(config: Week2Config) -> dict[str, Any]:
         group: pooled_fine_mapping(rows, arms, samples, level)
         for group, rows in units.items()
     }
+    positive = positive_control(
+        truth, scores, arms, fm_traits, group_of, config, samples
+    )
     evaluable_ids = set(evaluable_loci(fm)["locus_id"])
     per_trait_fm = per_trait_fine_mapping(
         fm[fm["locus_id"].isin(evaluable_ids)], ["A0", *PRIMARY_ARMS]
@@ -802,6 +890,15 @@ def run_week2(config: Week2Config) -> dict[str, Any]:
         "fine_mapping_per_trait_descriptive": json.loads(
             per_trait_fm.round(6).to_json(orient="records")
         ),
+        "post_hoc_exploratory": {
+            "note": (
+                "Added 2026-12-13 after the go/no-go 1 outcome; not part of the "
+                "signed-off rule. chance_auprc is the AUPRC of a random ranking "
+                "(share of positive genes). MAGMA_z ranks genes by their raw "
+                "MAGMA z (positive control: can the test detect a known signal?)."
+            ),
+            "positive_control_magma_z": positive,
+        },
         "noise_ceiling": ceiling,
         "ridge_lambda": {
             "fraction_at_grid_max": round(

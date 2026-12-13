@@ -48,12 +48,26 @@ def test_run_week2_end_to_end(
         "erythroid_megakaryocyte",
         "non_blood",
     }
+    scores = pd.read_parquet(tmp_path / "week2/scores.parquet")
     pooled = results["fine_mapping_pooled"]["erythroid_megakaryocyte"]
     assert pooled["units"] == 1 and "delta_auprc" in pooled["arms"]["C"]
+    assert pooled["chance_auprc"] == pytest.approx(
+        pooled["positives"] / pooled["genes"], abs=1e-6
+    )
+    post_hoc = results["post_hoc_exploratory"]["positive_control_magma_z"]
+    assert set(post_hoc) == set(results["fine_mapping_pooled"])
+    control = post_hoc["erythroid_megakaryocyte"]
+    assert set(control["arms"]) == {"A0", "MAGMA_z"}
+    assert control["genes"] == pooled["genes"]
+    assert control["arms"]["A0"]["auprc"] == pooled["arms"]["A0"]["auprc"]
+    assert "delta_auprc" in control["arms"]["MAGMA_z"]
+    assert "MAGMA_z" not in {row["arm"] for row in results["z_metrics"]}
+    magma = gonogo.positive_control_scores(scores)
+    a0 = scores[scores["arm"] == "A0"]
+    assert (magma["yhat"].to_numpy() == a0["y"].to_numpy()).all()
     assert results["noise_ceiling"]["shared_genes"] == 6
     assert results["features"]["readout_genes_used"] == 7
     assert results["compute"]["peak_rss_mb"] > 0
-    scores = pd.read_parquet(tmp_path / "week2/scores.parquet")
     assert set(scores["trait"]) == {"A", "B", "C"}
 
 
