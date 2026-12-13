@@ -16,6 +16,9 @@ predictors:
   - no_change
   - train_mean
   - additive
+  # Additive with the train_mean delta for genes without a training single,
+  # so that it is defined on every test perturbation (not a published model).
+  - additive_fallback
   # Two Norman targets (C19orf26, C3orf72) are absent from var under these
   # symbols (KIAA1804 is excluded by gears_compat); they get the control (zero)
   # embedding instead of an error.

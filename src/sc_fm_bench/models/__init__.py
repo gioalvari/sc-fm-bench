@@ -9,6 +9,7 @@ from sc_fm_bench.models.embedding_linear import (
 )
 from sc_fm_bench.models.predictors import (
     PREDICTORS,
+    AdditiveFallbackPredictor,
     AdditivePredictor,
     LinearPredictor,
     NoChangePredictor,
@@ -20,6 +21,7 @@ from sc_fm_bench.models.predictors import (
 
 __all__ = [
     "PREDICTORS",
+    "AdditiveFallbackPredictor",
     "AdditivePredictor",
     "EmbeddingLinearPredictor",
     "LinearPredictor",

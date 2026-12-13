@@ -8,6 +8,7 @@ import pytest
 
 from sc_fm_bench.models import (
     PREDICTORS,
+    AdditiveFallbackPredictor,
     AdditivePredictor,
     LinearPredictor,
     NoChangePredictor,
@@ -84,6 +85,7 @@ def test_registry_and_factory() -> None:
         "no_change",
         "train_mean",
         "additive",
+        "additive_fallback",
         "linear",
         "linear_scgpt_gene",
         "linear_scgpt_pert",
@@ -161,6 +163,28 @@ def test_additive_is_exact_on_additive_combos(
     np.testing.assert_allclose(
         seen_only, base + single_deltas["G04"] + single_deltas["G05"]
     )
+
+
+def test_additive_fallback_uses_mean_delta_for_unseen_genes(
+    train_means: pd.DataFrame,
+    control: pd.Series,
+    single_deltas: dict[str, np.ndarray],
+) -> None:
+    """Unseen genes add the train_mean delta; seen genes as in additive."""
+    model = AdditiveFallbackPredictor().fit(train_means, control)
+    labels = ["G00+G01", "G03+G30", "G30", "G30+G31"]
+    pred = model.predict(labels)
+    base = control.to_numpy()
+    mean = TrainMeanPredictor().fit(train_means, control).predict(["G30"])
+    fallback = mean.iloc[0].to_numpy() - base
+    np.testing.assert_allclose(pred.loc["G30"], mean.iloc[0])
+    np.testing.assert_allclose(
+        pred.loc["G03+G30"], base + single_deltas["G03"] + fallback
+    )
+    np.testing.assert_allclose(pred.loc["G30+G31"], base + 2 * fallback)
+    additive = AdditivePredictor().fit(train_means, control).predict(["G00+G01"])
+    np.testing.assert_allclose(pred.loc["G00+G01"], additive.iloc[0])
+    assert get_predictor("additive_fallback").name == "additive_fallback"
 
 
 def test_additive_without_singles_warns(control: pd.Series, genes: list[str]) -> None:

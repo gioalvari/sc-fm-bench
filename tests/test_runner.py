@@ -824,3 +824,23 @@ def test_unknown_metric_raises(synthetic_config: BenchmarkConfig) -> None:
     with pytest.raises(ValueError, match="Unknown metrics"):
         runner.compare_predictors(results, "additive", "additive", ["nope"])
     runner.check_metrics([], ["anything"])
+
+
+def test_additive_fallback_is_defined_everywhere(
+    synthetic_config: BenchmarkConfig,
+) -> None:
+    """additive_fallback has a Pearson delta on every test perturbation."""
+    config = synthetic_config.model_copy(
+        update={
+            "predictors": [
+                PredictorSpec(name="additive"),
+                PredictorSpec(name="additive_fallback"),
+            ],
+            "seeds": [0],
+        }
+    )
+    by_name = {r.predictor: r for r in runner.run_benchmark(config)}
+    fallback = by_name["additive_fallback"]
+    assert fallback.n_defined["all"]["pearson_delta"] == fallback.n_perturbations["all"]
+    additive = by_name["additive"]
+    assert additive.n_defined["all"]["pearson_delta"] < additive.n_perturbations["all"]

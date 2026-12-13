@@ -387,6 +387,58 @@ class AdditivePredictor(PerturbationPredictor):
         return self._frame(values, perturbations)
 
 
+class AdditiveFallbackPredictor(AdditivePredictor):
+    """Additive model that is defined for every perturbation.
+
+    As :class:`AdditivePredictor`, but a constituent gene without a single
+    perturbation in the fit set contributes the mean training delta (the
+    :class:`TrainMeanPredictor` delta, control profile included) instead of
+    zero. An unseen single is therefore predicted exactly as ``train_mean``,
+    a pair with one seen gene as ``control + delta_seen + delta_mean`` and a
+    pair with no seen gene as ``control + 2 delta_mean``. Not a published
+    model: added so that an additive prediction exists on the full test set
+    (the plain additive model predicts no change, an undefined Pearson delta,
+    for unseen singles).
+    """
+
+    name: ClassVar[str] = "additive_fallback"
+
+    def __init__(self) -> None:
+        """Initialise an unfitted model."""
+        super().__init__()
+        self._fallback: np.ndarray | None = None
+
+    def fit(self, train_means: pd.DataFrame, control_mean: pd.Series) -> Self:
+        """Store the training single deltas and the mean training delta."""
+        super().fit(train_means, control_mean)
+        perturbed, control = _validate_fit_inputs(train_means, control_mean)
+        # Same profile as TrainMeanPredictor(include_control=True).
+        profiles = np.vstack([perturbed.to_numpy(), control.to_numpy()])
+        self._fallback = profiles.mean(axis=0) - control.to_numpy()
+        return self
+
+    def predict(self, perturbations: Sequence[str]) -> pd.DataFrame:
+        """Predict ``control + sum of single deltas (mean delta if unseen)``."""
+        _, control = self._fitted_control()
+        assert self._fallback is not None
+        values = np.tile(control, (len(perturbations), 1))
+        n_fallback = 0
+        for row, label in enumerate(perturbations):
+            for gene in parse_perturbation(label):
+                delta = self._single_deltas.get(gene)
+                if delta is None:
+                    n_fallback += 1
+                    delta = self._fallback
+                values[row] += delta
+        if n_fallback:
+            logger.info(
+                "Additive fallback: %d target genes without a training single "
+                "use the mean training delta.",
+                n_fallback,
+            )
+        return self._frame(values, perturbations)
+
+
 class LinearPredictor(PerturbationPredictor):
     """Bilinear ridge model with PCA gene and perturbation embeddings.
 
@@ -609,6 +661,7 @@ _REGISTRY: dict[str, type[PerturbationPredictor]] = {
         NoChangePredictor,
         TrainMeanPredictor,
         AdditivePredictor,
+        AdditiveFallbackPredictor,
         LinearPredictor,
     )
 }
