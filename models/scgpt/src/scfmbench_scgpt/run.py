@@ -485,6 +485,67 @@ def chunk_weights(sizes: Sequence[int]) -> list[float]:
     return [size / total for size in sizes]
 
 
+def extrapolate_hours(
+    *,
+    seconds_per_batch: float,
+    train_cells: int,
+    val_seconds_per_cell: float,
+    val_cells: int,
+    predict_seconds_per_cell: float,
+    n_test: int,
+    preprocess_seconds: float = 0.0,
+    batch_size: int = int(TUTORIAL["batch_size"]),
+    epochs: int = int(TUTORIAL["epochs"]),
+    pool_size: int = int(TUTORIAL["pool_size"]),
+) -> dict[str, float]:
+    """Extrapolate a full run's wall-clock hours from smoke-run timings.
+
+    One epoch is every training batch (``drop_last``, as the training loader)
+    plus one pass over the validation cells; a seed is the preprocessing,
+    ``epochs`` epochs (an upper bound: early stopping can end the run after
+    ``early_stop + 1`` epochs) and the prediction of ``pool_size`` cells per
+    test perturbation.
+
+    Parameters
+    ----------
+    seconds_per_batch : float
+        Measured seconds per training batch.
+    train_cells : int
+        Training cells.
+    val_seconds_per_cell : float
+        Measured seconds per validation cell.
+    val_cells : int
+        Validation cells.
+    predict_seconds_per_cell : float
+        Measured seconds per prediction cell.
+    n_test : int
+        Test perturbations.
+    preprocess_seconds : float, default=0.0
+        Seconds before training (data, model, DE reference).
+    batch_size : int, default=64
+        Training batch size.
+    epochs : int, default=15
+        Epochs of the full run.
+    pool_size : int, default=300
+        Control cells per test perturbation in the full run.
+
+    Returns
+    -------
+    dict of str to float
+        ``est_train_batches_per_epoch``, ``est_hours_per_epoch`` and
+        ``est_hours_per_seed``.
+    """
+    batches = train_cells // batch_size
+    epoch_seconds = batches * seconds_per_batch + val_cells * val_seconds_per_cell
+    predict_seconds = n_test * pool_size * predict_seconds_per_cell
+    seed_seconds = preprocess_seconds + epochs * epoch_seconds + predict_seconds
+    return {
+        "est_train_batches_per_epoch": float(batches),
+        "est_hours_per_epoch": epoch_seconds / SECONDS_PER_HOUR,
+        "est_hours_per_seed": seed_seconds / SECONDS_PER_HOUR,
+    }
+
+
 @dataclass
 class Timing:
     """Measured batch times and accelerator memory."""
@@ -990,6 +1051,15 @@ def _device_name(device: Any) -> str:
     return "cpu"
 
 
+def _gpu_name(device: Any) -> str | None:
+    """Return the CUDA device name (``nvidia-smi`` name), else ``None``."""
+    import torch
+
+    if device.type == "cuda":
+        return str(torch.cuda.get_device_name(device))
+    return None
+
+
 def load_fit_cells(input_dir: Path) -> tuple[dict[str, Any], ad.AnnData]:
     """Read the export and keep only train and validation cells.
 
@@ -1398,6 +1468,11 @@ def run(
             "val batches per epoch; not a benchmark result"
         )
     total_hours = (time.perf_counter() - start) / SECONDS_PER_HOUR
+    seconds_per_batch = timing.train_seconds / max(timing.train_batches, 1)
+    val_seconds_per_cell = timing.eval_seconds / max(timing.eval_cells, 1)
+    predict_seconds_per_cell = predict_timing.eval_seconds / max(
+        predict_timing.eval_cells, 1
+    )
     budget: dict[str, float | int | str | None] = {
         "epochs": epochs,
         "epochs_run": epochs_run,
@@ -1420,16 +1495,43 @@ def run(
         "train_cells": len(train_set),
         "val_cells": len(val_set),
         "train_batches_run": timing.train_batches,
-        "train_seconds_per_batch": timing.train_seconds / max(timing.train_batches, 1),
-        "val_seconds_per_cell": timing.eval_seconds / max(timing.eval_cells, 1),
-        "predict_seconds_per_cell": predict_timing.eval_seconds
-        / max(predict_timing.eval_cells, 1),
+        "train_seconds_per_batch": seconds_per_batch,
+        "val_seconds_per_cell": val_seconds_per_cell,
+        "predict_seconds_per_cell": predict_seconds_per_cell,
         "peak_accelerator_gb": max(
             timing.peak_accelerator_gb, predict_timing.peak_accelerator_gb
         ),
         "preprocess_seconds": round(preprocess_seconds, 1),
+        "gpu_name": _gpu_name(torch_device),
         "smoke": int(smoke),
     }
+    if smoke:
+        estimate = extrapolate_hours(
+            seconds_per_batch=seconds_per_batch,
+            train_cells=len(train_set),
+            val_seconds_per_cell=val_seconds_per_cell,
+            val_cells=len(val_set),
+            predict_seconds_per_cell=predict_seconds_per_cell,
+            n_test=len(test),
+            preprocess_seconds=preprocess_seconds,
+        )
+        budget.update(estimate)
+        notes.append(
+            "smoke estimate of a full run (tutorial batch size, "
+            f"{TUTORIAL['epochs']} epochs, pool {TUTORIAL['pool_size']}): "
+            f"{estimate['est_hours_per_epoch']:.2f} h/epoch, "
+            f"{estimate['est_hours_per_seed']:.2f} h/seed"
+        )
+        logger.info(
+            "SMOKE ESTIMATE on %s: %.3f s/batch x %d batches -> %.2f h/epoch, "
+            "%.2f h/seed (%d epochs, upper bound)",
+            _device_name(torch_device),
+            seconds_per_batch,
+            int(estimate["est_train_batches_per_epoch"]),
+            estimate["est_hours_per_epoch"],
+            estimate["est_hours_per_seed"],
+            int(TUTORIAL["epochs"]),
+        )
     curve = ", ".join(f"{v:.4f}" for v in timing.val_pearson)
     sidecar = make_sidecar(
         seed=seed,

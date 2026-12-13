@@ -152,7 +152,160 @@ training batch of 64 cells on an Apple-silicon laptop GPU (MPS), which is about
 fine-tune is estimated at about 50-67 h per seed on that laptop. CPU was much
 slower. On a cloud GPU we estimate roughly 3-5 GPU-hours per seed on an A100
 and 10-15 on an L4; these cloud figures are extrapolations, not measurements.
-The full fine-tune has not been run.
+The full fine-tune has not been run. The next section measures the speed of a
+rented GPU before paying for the full run.
+
+## Running on a rented GPU (RunPod)
+
+Scripts in [`cloud/`](cloud/), run on the pod (Linux x86_64, NVIDIA driver
+for CUDA 12.x):
+
+| Script | Does |
+| --- | --- |
+| `setup_pod.sh [REF]` | installs uv (pinned) on the volume, clones this repository at `REF` (branch, tag or commit; default `main`), runs `uv sync --locked` for the core and the scGPT environments, checks that torch sees the GPU |
+| `fetch_inputs.sh` | `scfmbench download norman2019` (Zenodo, MD5-checked), `scfmbench prepare` and `export-split` for seeds 1-3 (`configs/norman2019-baselines.yaml`), the `scGPT_human` checkpoint (Google Drive via `gdown`, SHA-256-checked by `check_checkpoint`) |
+| `run_seed.sh SEED [--smoke] [--max-minutes N] [-- ARGS]` | runs `scfmbench-scgpt --device cuda`, logs to `outputs/seedSEED/run.log`, records `nvidia-smi`, GPU use every 30 s and the git commit, packs `scgpt_seedSEED_outputs.tar.gz` |
+
+All three are idempotent and keep everything under `/workspace` (the pod's
+volume). No flash-attn: the runner uses `torch.nn.TransformerEncoder`, as on
+the laptop. On Linux x86_64 the locked PyPI `torch==2.3.0` is the CUDA 12.1
+build and pulls the `nvidia-*-cu12` runtime wheels, so the host only needs a
+recent driver (>= 525). `torch 2.3.0+cu121` has no kernels for Blackwell GPUs
+(RTX 5090, B200): `setup_pod.sh` stops there; pick an RTX 4090, L40S, A100
+or H100.
+
+The sidecar records `gpu_hours` (wall-clock of the whole run on the GPU) and
+`finetune_budget.gpu_name`; a smoke run adds `est_train_batches_per_epoch`,
+`est_hours_per_epoch` and `est_hours_per_seed`.
+
+### Steps
+
+1. **Account and credit.** Sign up at <https://www.runpod.io> with a personal
+   account. Under *Billing*, add 25-30 USD of prepaid credit and leave
+   auto-pay off: when the credit runs out the pod stops, so the bill cannot
+   exceed it. Optional, for `scp`: add your SSH public key under *Settings ->
+   SSH Public Keys*.
+2. **Deploy a pod.** *Pods -> Deploy*: GPU **RTX 4090 (24 GB)**, pricing
+   **On-Demand** (not Spot/interruptible: a preempted pod loses the run),
+   template **RunPod PyTorch** (any 2.x / CUDA 12.x image; the scripts bring
+   their own torch). *Edit template*: container disk **20 GB**, volume disk
+   **40 GB** mounted at `/workspace` (need: about 7 GB for the scGPT CUDA
+   environment, 1 GB core environment, up to 4 GB uv cache, 0.7 GB raw data,
+   0.8 GB prepared data, 0.6 GB exports, 0.2 GB checkpoint, about 1 GB of
+   outputs and tarballs, so 15-17 GB plus margin). If the smoke run below
+   runs out of GPU memory even with `--micro-batch-size 16`, or is too slow,
+   terminate the pod and deploy an **A100 80 GB** instead.
+3. **Open a terminal.** On the pod: *Connect -> Web Terminal* (or SSH).
+4. **Set up and fetch inputs** (about 15-25 min; mostly downloads):
+
+   ```bash
+   cd /workspace
+   git clone https://github.com/gioalvari/sc-fm-bench.git
+   bash sc-fm-bench/models/scgpt/cloud/setup_pod.sh main   # or a tag/commit
+   bash sc-fm-bench/models/scgpt/cloud/fetch_inputs.sh
+   ```
+
+   `fetch_inputs.sh` prints the SHA-256 of each `split.json`; compare with
+   your machine (`shasum -a 256 data/exports/norman2019/seed*/split.json`).
+   They must match. If Google Drive refuses the checkpoint download (quota),
+   copy `data/scgpt/scGPT_human/` from your machine with `runpodctl send` /
+   `receive` (step 7) into `/workspace/sc-fm-bench/data/scgpt/scGPT_human/`
+   and run `fetch_inputs.sh` again.
+5. **Smoke run first** (about 10 min, capped at 30): one epoch of 50
+   training batches, 5 validation batches, 4-cell prediction pools; prints the
+   measured seconds per batch and the extrapolated hours and cost. Put the
+   pod's hourly price (shown on the pod card) in `PRICE_PER_HOUR`:
+
+   ```bash
+   PRICE_PER_HOUR=0.69 bash sc-fm-bench/models/scgpt/cloud/run_seed.sh 1 --smoke
+   ```
+
+   On `CUDA out of memory`, retry with exact gradient accumulation (same
+   results, slower) and use the same option for the full runs:
+   `FORCE=1 bash .../run_seed.sh 1 --smoke -- --micro-batch-size 32` (then
+   `16`). Check `outputs/smoke_seed1/gpu_usage.csv`: GPU use well below 90%
+   means the data loader is the bottleneck; try `NUM_WORKERS=8`.
+6. **Full runs**, in `tmux` so they survive a closed browser tab
+   (`Ctrl-b d` detaches, `tmux attach -t scgpt` reattaches). Set
+   `--max-minutes` to about twice the smoke estimate per seed (in minutes) as
+   a billing guard:
+
+   ```bash
+   tmux new -s scgpt
+   cd /workspace
+   for s in 1 2 3; do
+     bash sc-fm-bench/models/scgpt/cloud/run_seed.sh "$s" --max-minutes 600 || break
+   done
+   ```
+
+   Without tmux: `nohup bash -c '<the loop>' > /workspace/outputs/all.log 2>&1 &`.
+   Follow with `tail -f /workspace/outputs/seed1/run.log` and `nvidia-smi`.
+7. **Copy the results back.** Bundle the three tarballs and their checksums
+   on the pod:
+
+   ```bash
+   cd /workspace && tar -cf scgpt_outputs.tar scgpt_seed*_outputs.tar.gz*
+   runpodctl send scgpt_outputs.tar          # prints a one-time code
+   ```
+
+   and on your machine (`runpodctl` from <https://github.com/runpod/runpodctl>):
+
+   ```bash
+   mkdir -p data/scgpt/cloud && cd data/scgpt/cloud
+   runpodctl receive <code>
+   ```
+
+   Or with SSH (*Connect -> SSH over exposed TCP* shows IP and port):
+   `scp -P <port> root@<ip>:/workspace/scgpt_outputs.tar data/scgpt/cloud/`.
+8. **Stop billing.** Once the files are on your machine and checked (step
+   9): *Pods -> Stop* ends the GPU charge (the volume is still billed), then
+   *Terminate* deletes the pod and its volume and ends all charges. Check
+   *Billing* shows no running pod or volume. A stopped pod keeps
+   `/workspace`; rerunning the scripts resumes where they left off.
+9. **Score locally** (repository root, core environment with the `eval`
+   extra, as for GEARS):
+
+   ```bash
+   cd data/scgpt/cloud && tar -xf scgpt_outputs.tar \
+     && shasum -a 256 -c scgpt_seed*_outputs.tar.gz.sha256 && cd -
+   mkdir -p data/scgpt/runs
+   for s in 1 2 3; do
+     tar -xzf data/scgpt/cloud/scgpt_seed${s}_outputs.tar.gz -C data/scgpt/runs
+     UV_NO_CONFIG=1 UV_NATIVE_TLS=1 uv run scfmbench evaluate \
+       --config configs/norman2019-baselines.yaml \
+       --predictions data/scgpt/runs/seed${s}/predictions.h5ad \
+       --compute data/scgpt/runs/seed${s}/compute.json \
+       --means data/scgpt/runs/seed${s}/predicted_means.parquet --name scgpt
+   done
+   ```
+
+### Time and cost
+
+Per seed the runner trains on 936-1,002 batches of 64 cells per epoch
+(seeds 3, 1, 2), validates on 4,809-13,069 cells per epoch and predicts
+97-106 test perturbations x 300 control cells. Training dominates, so
+
+> hours per seed ~ 15 epochs x 1,000 batches x (s/batch) / 3,600 + validation
+> and prediction ~ 5 x (s/batch)
+
+and the smoke run prints the exact extrapolation (`est_hours_per_seed`, an
+upper bound: early stopping can end after 11 epochs). Cost of the three seeds
+= 3 x `est_hours_per_seed` x hourly price, plus about 1 h for setup, inputs,
+smoke run and copying. Measured s/batch decides; the rows are only examples:
+
+| s/batch (smoke) | h/seed | GPU-h, 3 seeds | at 0.70 USD/h | at 1.60 USD/h |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.3 | 1.5 | 4.5 | 3 | 7 |
+| 0.5 | 2.5 | 7.5 | 5 | 12 |
+| 1.0 | 5 | 15 | 11 | 24 |
+| 2.0 | 10 | 30 | 21 | 48 |
+
+0.70 and 1.60 USD/h are illustrative prices for an RTX 4090 and an A100
+80 GB On-Demand pod, not quotes: RunPod prices change daily and differ
+between Secure and Community cloud, so use the price on the pod card. A FLOP count (about
+3e13 FLOP per training batch, fp16 AMP) suggests 0.5-1 s/batch on an RTX
+4090 and 0.3-0.6 s on an A100, but this has not been measured. Volume
+storage is billed separately while the pod exists (cents per day at 40 GB).
 
 ## Development
 

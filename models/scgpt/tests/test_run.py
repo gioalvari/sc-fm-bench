@@ -22,6 +22,7 @@ from scfmbench_scgpt.run import (
     build_graph,
     check_checkpoint,
     chunk_weights,
+    extrapolate_hours,
     from_gears_label,
     input_panel,
     load_fit_cells,
@@ -166,6 +167,34 @@ def test_best_epoch_follows_tutorial_rule() -> None:
     assert best_epoch([]) is None
 
 
+def test_extrapolate_hours_from_smoke_timings() -> None:
+    """Full-run hours: drop_last batches, val pass per epoch, 300-cell pools."""
+    estimate = extrapolate_hours(
+        seconds_per_batch=0.5,
+        train_cells=64 * 100 + 10,  # the last partial batch is dropped
+        val_seconds_per_cell=0.01,
+        val_cells=1000,
+        predict_seconds_per_cell=0.002,
+        n_test=10,
+        preprocess_seconds=60.0,
+    )
+    epoch_seconds = 100 * 0.5 + 1000 * 0.01
+    seed_seconds = 60.0 + 15 * epoch_seconds + 10 * 300 * 0.002
+    assert estimate["est_train_batches_per_epoch"] == 100
+    assert estimate["est_hours_per_epoch"] == pytest.approx(epoch_seconds / 3600)
+    assert estimate["est_hours_per_seed"] == pytest.approx(seed_seconds / 3600)
+    one = extrapolate_hours(
+        seconds_per_batch=1.0,
+        train_cells=64,
+        val_seconds_per_cell=0.0,
+        val_cells=0,
+        predict_seconds_per_cell=0.0,
+        n_test=0,
+        epochs=1,
+    )
+    assert one["est_hours_per_seed"] == pytest.approx(1 / 3600)
+
+
 def test_check_checkpoint(tmp_path: Path) -> None:
     """Missing or altered checkpoint files are rejected."""
     with pytest.raises(FileNotFoundError, match="args.json"):
@@ -219,7 +248,13 @@ def test_outputs_follow_prediction_contract(tmp_path: Path) -> None:
         device_name="mps:arm64",
         total_hours=0.5,
         n_parameters=10,
-        budget={"epochs": 15, "best_epoch": None, "frozen_parameters": 0},
+        budget={
+            "epochs": 15,
+            "best_epoch": None,
+            "frozen_parameters": 0,
+            "gpu_name": "NVIDIA GeForce RTX 4090",
+            "est_hours_per_seed": 3.5,
+        },
         fit_seconds=1.0,
         predict_seconds=2.0,
         notes=notes,
@@ -230,6 +265,7 @@ def test_outputs_follow_prediction_contract(tmp_path: Path) -> None:
     )
     assert parsed.cell_level_model is False
     assert parsed.gpu_hours == 0.5
+    assert parsed.finetune_budget["gpu_name"] == "NVIDIA GeForce RTX 4090"
     cpu = make_sidecar(
         seed=1,
         device_type="cpu",
