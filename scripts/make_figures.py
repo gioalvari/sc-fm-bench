@@ -119,6 +119,8 @@ INTERVAL_SPREAD = "95% CI, bootstrap over perturbations stratified by split seed
 AE_METRIC = "ae_l2"
 AE_SUBGROUP = "ae_test"
 FULL_SET = "all"
+# Predictors of the baseline run whose split preparation is timed from scratch.
+PREPARED_FRESH = ("no_change", "train_mean", "additive", "additive_fallback", "linear")
 SUBGROUPS = (
     "combo_fit_seen0",
     "combo_fit_seen1",
@@ -237,20 +239,39 @@ def cpu_seconds(results: Sequence[BenchmarkResult]) -> pd.DataFrame:
     )
 
 
-def _ratio_label(ratio: float) -> str:
-    """Round a ratio to two significant digits, e.g. "about 230,000x"."""
-    digits = max(int(np.floor(np.log10(ratio))) - 1, 0)
-    rounded = int(round(ratio / 10**digits) * 10**digits)
-    return f"about {rounded:,}\u00d7"
-
-
 def _style(ax: Axes) -> None:
     ax.spines[["top", "right"]].set_visible(False)
     ax.tick_params(length=3)
 
 
+def prepare_seconds(results: Sequence[BenchmarkResult]) -> tuple[float, float]:
+    """Return the min and max split-preparation CPU seconds of the baselines.
+
+    Parameters
+    ----------
+    results
+        Result artifacts.
+
+    Returns
+    -------
+    tuple[float, float]
+        Range of ``compute.prepare_cpu_seconds`` of the main baseline run (built
+        with an empty preparation cache; the scGPT-embedding run reused it).
+    """
+    values = [
+        r.compute.prepare_cpu_seconds
+        for r in results
+        if r.source == "baseline"
+        and r.predictor in PREPARED_FRESH
+        and r.compute.prepare_cpu_seconds is not None
+    ]
+    return float(min(values)), float(max(values))
+
+
 def figure_accuracy_vs_compute(
-    summary: pd.DataFrame, compute: pd.DataFrame
+    summary: pd.DataFrame,
+    compute: pd.DataFrame,
+    prepare: tuple[float, float],
 ) -> tuple[Figure, list[FigureRow]]:
     """Pearson delta on every test perturbation against CPU seconds per seed.
 
@@ -263,21 +284,23 @@ def figure_accuracy_vs_compute(
         Output of :func:`sc_fm_bench.runner.summarize`.
     compute
         Output of :func:`cpu_seconds`.
+    prepare
+        Output of :func:`prepare_seconds`.
 
     Returns
     -------
     tuple[Figure, list[FigureRow]]
         The figure and the plotted values.
     """
-    fig, ax = plt.subplots(figsize=(7.5, 4.4))
+    fig, ax = plt.subplots(figsize=(7.5, 4.6))
     # Label placement: (side, dy) per predictor, to keep labels apart.
     placement = {
-        "train_mean": ("left", 0.012),
-        "additive_fallback": ("left", 0.0),
-        "linear": ("right", -0.006),
-        "linear_scgpt_gene": ("right", -0.008),
+        "train_mean": ("below", -0.04),
+        "additive_fallback": ("right", 0.0),
+        "linear": ("above", 0.024),
+        "linear_scgpt_gene": ("right", -0.01),
         "linear_scgpt_pert": ("right", 0.0),
-        "linear_scgpt_both": ("right", 0.0),
+        "linear_scgpt_both": ("right", 0.006),
         "gears": ("left", 0.0),
     }
     rows: list[FigureRow] = []
@@ -305,12 +328,12 @@ def figure_accuracy_vs_compute(
             zorder=3,
         )
         side, dy = placement[predictor]
-        factor = 2.2 if side == "right" else 1 / 2.2
+        factor = {"right": 2.2, "left": 1 / 2.2, "above": 1.0, "below": 1.0}[side]
         ax.text(
             x * factor,
             y + dy,
-            LABELS[predictor],
-            ha="left" if side == "right" else "right",
+            "linear (PCA)" if side == "above" else LABELS[predictor],
+            ha={"right": "left", "left": "right"}.get(side, "center"),
             va="center",
             fontsize=9,
             color="#222222",
@@ -344,8 +367,8 @@ def figure_accuracy_vs_compute(
             )
         )
     base_x = compute.loc["additive", "mean"]
+    base_max = compute.loc["additive", "max"]
     gears_x = compute.loc["gears", "mean"]
-    ratio = gears_x / base_x
     ax.annotate(
         "",
         xy=(gears_x / 1.8, 0.535),
@@ -355,8 +378,8 @@ def figure_accuracy_vs_compute(
     ax.text(
         np.sqrt(gears_x * base_x),
         0.542,
-        f"GEARS: {gears_x / 3600:.1f} CPU h per seed, "
-        f"{_ratio_label(ratio)} the CPU of additive",
+        f"GEARS: {gears_x / 3600:.1f} CPU h per seed; "
+        f"additive: under {base_max:.2f} CPU s",
         ha="center",
         va="bottom",
         fontsize=9,
@@ -379,17 +402,19 @@ def figure_accuracy_vs_compute(
     fig.text(
         0.01,
         0.01,
-        "Pearson \u0394 on all test perturbations (303 over 3 split seeds; plain "
-        "additive is undefined on 117 of them and not shown). Mean of per-seed "
-        "means. y bars: 95% CI\n(perturbation bootstrap within split seeds); "
-        "x bars: min-max over seeds. Laptop CPU. GEARS: whole runner process, "
-        "3 seeds trained in parallel; baselines:\nfit + predict only (split "
-        "preparation ~21 CPU s, shared). Train set only for every model. scGPT "
-        "pretraining and embedding export not included.",
+        "Pearson \u0394 on all 303 test perturbations of 3 split seeds (plain "
+        "additive, undefined on 117 of them, is not shown).\nMean of per-seed "
+        "means; y bars: 95% CI (perturbation bootstrap within split seeds); "
+        "x bars: min-max over seeds.\nLaptop CPU. GEARS: whole runner process, "
+        "3 seeds trained in parallel. Baselines: fit + predict only; preparing "
+        f"a split\ntakes {prepare[0]:.0f}-{prepare[1]:.0f} CPU s (empty cache), "
+        "shared by all baselines. Train set only for every model. scGPT "
+        "pretraining and\nembedding export not included. CPU times under 0.1 s "
+        "are noisy.",
         fontsize=7.5,
         color="#555555",
     )
-    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.tight_layout(rect=(0, 0.15, 1, 1))
     return fig, rows
 
 
@@ -418,6 +443,7 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
     width = 0.135
     centres = np.arange(len(SUBGROUPS))
     rows: list[FigureRow] = []
+    counts: dict[str, int] = {}
     for j, predictor in enumerate(predictors):
         offset = (j - (len(predictors) - 1) / 2) * width
         for i, subgroup in enumerate(SUBGROUPS):
@@ -427,15 +453,7 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
                 & (summary["metric"] == METRIC)
             ].iloc[0]
             if j == 0:
-                ax.text(
-                    centres[i],
-                    0.985,
-                    f"n = {int(row['n_total'])}",
-                    ha="center",
-                    va="top",
-                    fontsize=8,
-                    color="#444444",
-                )
+                counts[subgroup] = int(row["n_total"])
             x = centres[i] + offset
             if not np.isfinite(row["mean"]):
                 ax.text(
@@ -482,8 +500,11 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
                     "report",
                 )
             )
-    ax.set_xticks(centres, [SUBGROUP_LABELS[s] for s in SUBGROUPS])
-    ax.set_ylim(0, 1.0)
+    ax.set_xticks(
+        centres, [f"{SUBGROUP_LABELS[s]}\nn = {counts[s]}" for s in SUBGROUPS]
+    )
+    ax.set_ylim(0, 1.22)
+    ax.set_yticks(np.linspace(0, 1, 6))
     ax.set_ylabel("Pearson \u0394 (higher is better)")
     ax.set_title(
         "Accuracy by genes seen in training, mean of 3 split seeds (95% CI)",
@@ -491,23 +512,21 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
         fontsize=11,
     )
     ax.grid(axis="y", color="#e5e5e5", lw=0.8, zorder=0)
-    ax.legend(
-        frameon=False, fontsize=8, ncol=3, loc="upper left", bbox_to_anchor=(0, 0.94)
-    )
+    ax.legend(frameon=False, fontsize=8, ncol=3, loc="upper left")
     _style(ax)
     fig.text(
         0.01,
         0.01,
         "n: (perturbation, split) pairs over 3 seeds. n/d: not defined (additive "
-        "predicts a zero change when no gene has a training single). Norman 2019,\n"
-        "GEARS simulation split; every model fit on the train set; subgroups "
-        "count genes whose single is in the train set (GEARS' own labels also "
-        "count val).\n95% CI: bootstrap over perturbations within split seeds. "
-        "Pairs with no seen gene: 4-12 per split, descriptive only.",
+        "predicts no change when no gene has a training single).\nNorman 2019, "
+        "GEARS simulation split; every model fit on the train set. Subgroups "
+        "count genes whose single perturbation\nis in the train set (GEARS' own "
+        "labels also count val). 95% CI: bootstrap over perturbations within "
+        "split seeds.",
         fontsize=7.5,
         color="#555555",
     )
-    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.tight_layout(rect=(0, 0.1, 1, 1))
     return fig, rows
 
 
@@ -737,7 +756,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     rows: list[FigureRow] = []
     for name, (fig, plotted) in (
-        ("accuracy_vs_compute.png", figure_accuracy_vs_compute(summary, compute)),
+        (
+            "accuracy_vs_compute.png",
+            figure_accuracy_vs_compute(
+                summary, compute, prepare_seconds(gears_protocol)
+            ),
+        ),
         ("subgroups.png", figure_subgroups(by_fit)),
         (
             "ahlmann_eltze_reproduction.png",

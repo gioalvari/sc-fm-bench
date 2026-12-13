@@ -1,0 +1,58 @@
+{
+  "version": "0.2.0",
+  "note": "Run directories (relative to the results root) behind docs/RESULTS.md, the README and the figures. headline: GEARS split, baselines fit on train; sensitivity_train_val: baselines fit on train + val. Produced by scripts/run_v020.sh at commit 0f6599b, except ae_scperturb (536735c, unchanged scoring code for that protocol).",
+  "groups": {
+    "headline": [
+      "norman2019/20261213T205622Z_157036f5",
+      "norman2019/20261213T210307Z_157036f5",
+      "norman2019/20261213T210336Z_157036f5",
+      "norman2019/20261213T210408Z_157036f5",
+      "norman2019/20261213T210434Z_13ac81e8"
+    ],
+    "sensitivity_train_val": [
+      "norman2019/20261213T211310Z_299d738c",
+      "norman2019/20261213T211327Z_299d738c",
+      "norman2019/20261213T211332Z_299d738c",
+      "norman2019/20261213T211336Z_299d738c",
+      "norman2019/20261213T211337Z_489d1769"
+    ],
+    "ae_paper_copy": [
+      "norman2019_scfoundation/20261213T211352Z_044c7765"
+    ],
+    "ae_scperturb": [
+      "norman2019/20261210T183916Z_c2ff11f3"
+    ]
+  },
+  "runs": [
+    "norman2019/20261213T205622Z_157036f5",
+    "norman2019/20261213T210307Z_157036f5",
+    "norman2019/20261213T210336Z_157036f5",
+    "norman2019/20261213T210408Z_157036f5",
+    "norman2019/20261213T210434Z_13ac81e8",
+    "norman2019/20261213T211310Z_299d738c",
+    "norman2019/20261213T211327Z_299d738c",
+    "norman2019/20261213T211332Z_299d738c",
+    "norman2019/20261213T211336Z_299d738c",
+    "norman2019/20261213T211337Z_489d1769",
+    "norman2019_scfoundation/20261213T211352Z_044c7765",
+    "norman2019/20261210T183916Z_c2ff11f3"
+  ],
+  "figures": {
+    "gears_protocol": [
+      "norman2019/20261213T205622Z_157036f5",
+      "norman2019/20261213T210307Z_157036f5",
+      "norman2019/20261213T210336Z_157036f5",
+      "norman2019/20261213T210408Z_157036f5"
+    ],
+    "scgpt_embeddings": {
+      "run": "norman2019/20261213T210434Z_13ac81e8",
+      "predictors": [
+        "linear_scgpt_gene",
+        "linear_scgpt_pert",
+        "linear_scgpt_both"
+      ]
+    },
+    "ae_paper_copy": "norman2019_scfoundation/20261213T211352Z_044c7765",
+    "ae_scperturb": "norman2019/20261210T183916Z_c2ff11f3"
+  }
+}
