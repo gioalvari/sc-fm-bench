@@ -4,12 +4,12 @@ The run directories are listed in ``docs/figures/runs.json`` (paths relative
 to a results root), so the figures can be rebuilt from the published result
 folders (release asset ``sc-fm-bench-results-v<version>.tar.gz``) without
 rerunning any model. The result JSONs (and per-perturbation parquet files,
-for ``all_common`` and the intervals) are read with the same code as
-``scfmbench report``, so every plotted value equals the corresponding
-``report`` output. Published values of Ahlmann-Eltze, Huber & Anders (Nat
-Methods 2025) are not in any result file; they are copied below from the
-"Ours vs published" table of ``docs/RESULTS.md`` (recomputed there from the
-paper's Source Data).
+for the fit-set subgroups and the intervals) are read with the same code as
+``scfmbench report`` (``--by fit_seen`` for the subgroup figure), so every
+plotted value equals the corresponding ``report`` output. Published values
+of Ahlmann-Eltze, Huber & Anders (Nat Methods 2025) are not in any result
+file; they are copied below from the "Ours vs published" table of
+``docs/RESULTS.md`` (recomputed there from the paper's Source Data).
 
 Writes three PNG figures and ``figure_data.csv`` (every plotted number) to
 ``docs/figures/``. matplotlib is not a dependency of the package; run with::
@@ -41,6 +41,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from sc_fm_bench.runner import (
+    BY_FIT_SEEN,
     BenchmarkResult,
     add_common_subgroup,
     load_results,
@@ -117,18 +118,25 @@ METRIC = "pearson_delta"
 INTERVAL_SPREAD = "95% CI, bootstrap over perturbations stratified by split seed"
 AE_METRIC = "ae_l2"
 AE_SUBGROUP = "ae_test"
-SUBGROUPS = ("combo_seen0", "combo_seen1", "combo_seen2", "unseen_single")
+FULL_SET = "all"
+SUBGROUPS = (
+    "combo_fit_seen0",
+    "combo_fit_seen1",
+    "combo_fit_seen2",
+    "single_fit_seen0",
+)
 SUBGROUP_LABELS = {
-    "combo_seen0": "Pair, 0 genes\nseen in training",
-    "combo_seen1": "Pair, 1 gene\nseen",
-    "combo_seen2": "Pair, both genes\nseen",
-    "unseen_single": "Single gene,\nunseen",
+    "combo_fit_seen0": "Pair, no gene\nwith a training single",
+    "combo_fit_seen1": "Pair, 1 gene\nwith a training single",
+    "combo_fit_seen2": "Pair, both genes\nwith a training single",
+    "single_fit_seen0": "Single gene,\nnot in training",
 }
 
 # Okabe-Ito colour-blind-safe palette (grey for the reference baseline).
 COLOURS = {
     "train_mean": "#999999",
     "additive": "#009E73",
+    "additive_fallback": "#000000",
     "linear": "#56B4E9",
     "linear_scgpt_gene": "#CC79A7",
     "linear_scgpt_pert": "#0072B2",
@@ -138,6 +146,7 @@ COLOURS = {
 LABELS = {
     "train_mean": "train_mean",
     "additive": "additive",
+    "additive_fallback": "additive, mean fallback",
     "linear": "linear (PCA embeddings)",
     "linear_scgpt_gene": "linear + scGPT gene emb.",
     "linear_scgpt_pert": "linear + scGPT pert. emb.",
@@ -243,7 +252,10 @@ def _style(ax: Axes) -> None:
 def figure_accuracy_vs_compute(
     summary: pd.DataFrame, compute: pd.DataFrame
 ) -> tuple[Figure, list[FigureRow]]:
-    """Pearson delta on ``all_common`` against CPU seconds per seed.
+    """Pearson delta on every test perturbation against CPU seconds per seed.
+
+    ``additive`` is left out: it is undefined where no gene of a perturbation
+    has a training single; ``additive_fallback`` stands in for it.
 
     Parameters
     ----------
@@ -261,8 +273,8 @@ def figure_accuracy_vs_compute(
     # Label placement: (side, dy) per predictor, to keep labels apart.
     placement = {
         "train_mean": ("left", 0.012),
-        "additive": ("left", 0.0),
-        "linear": ("right", 0.0),
+        "additive_fallback": ("left", 0.0),
+        "linear": ("right", -0.006),
         "linear_scgpt_gene": ("right", -0.008),
         "linear_scgpt_pert": ("right", 0.0),
         "linear_scgpt_both": ("right", 0.0),
@@ -270,9 +282,11 @@ def figure_accuracy_vs_compute(
     }
     rows: list[FigureRow] = []
     for predictor, colour in COLOURS.items():
+        if predictor == "additive":
+            continue
         acc = summary[
             (summary["predictor"] == predictor)
-            & (summary["subgroup"] == "all_common")
+            & (summary["subgroup"] == FULL_SET)
             & (summary["metric"] == METRIC)
         ].iloc[0]
         cpu = compute.loc[predictor]
@@ -305,7 +319,7 @@ def figure_accuracy_vs_compute(
             FigureRow(
                 "a_accuracy_vs_compute",
                 predictor,
-                "all_common",
+                FULL_SET,
                 METRIC,
                 float(y),
                 float(low),
@@ -319,7 +333,7 @@ def figure_accuracy_vs_compute(
             FigureRow(
                 "a_accuracy_vs_compute",
                 predictor,
-                "all_common",
+                FULL_SET,
                 "cpu_seconds_fit_predict",
                 float(x),
                 float(cpu["min"]),
@@ -329,20 +343,20 @@ def figure_accuracy_vs_compute(
                 "compute.cpu_hours x 3600",
             )
         )
-    linear_x = compute.loc["linear", "mean"]
+    base_x = compute.loc["additive", "mean"]
     gears_x = compute.loc["gears", "mean"]
-    ratio = gears_x / linear_x
+    ratio = gears_x / base_x
     ax.annotate(
         "",
         xy=(gears_x / 1.8, 0.535),
-        xytext=(linear_x * 1.8, 0.535),
+        xytext=(base_x * 1.8, 0.535),
         arrowprops={"arrowstyle": "<->", "color": "#555555", "lw": 1},
     )
     ax.text(
-        np.sqrt(gears_x * linear_x),
+        np.sqrt(gears_x * base_x),
         0.542,
         f"GEARS: {gears_x / 3600:.1f} CPU h per seed, "
-        f"{_ratio_label(ratio)} the CPU of linear",
+        f"{_ratio_label(ratio)} the CPU of additive",
         ha="center",
         va="bottom",
         fontsize=9,
@@ -365,13 +379,13 @@ def figure_accuracy_vs_compute(
     fig.text(
         0.01,
         0.01,
-        "Pearson \u0394 on all_common: pairs with \u22651 gene seen in training, "
-        "where every model is defined. Mean of 3 split seeds. y bars: 95% CI "
-        "(perturbation bootstrap within split seeds);\nx bars: min-max over "
-        "seeds. Laptop CPU. GEARS: whole runner process; baselines: fit + "
-        "predict only (split preparation ~21 CPU s,\nshared). Train set only "
-        "for every model. scGPT pretraining and the 5 CPU s embedding export "
-        "not included.",
+        "Pearson \u0394 on all test perturbations (303 over 3 split seeds; plain "
+        "additive is undefined on 117 of them and not shown). Mean of per-seed "
+        "means. y bars: 95% CI\n(perturbation bootstrap within split seeds); "
+        "x bars: min-max over seeds. Laptop CPU. GEARS: whole runner process, "
+        "3 seeds trained in parallel; baselines:\nfit + predict only (split "
+        "preparation ~21 CPU s, shared). Train set only for every model. scGPT "
+        "pretraining and embedding export not included.",
         fontsize=7.5,
         color="#555555",
     )
@@ -380,21 +394,28 @@ def figure_accuracy_vs_compute(
 
 
 def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
-    """Grouped bars of Pearson delta per GEARS subgroup.
+    """Grouped bars of Pearson delta per fit-set subgroup.
 
     Parameters
     ----------
     summary
-        Output of :func:`sc_fm_bench.runner.summarize`.
+        Output of :func:`sc_fm_bench.runner.summarize` with ``by="fit_seen"``.
 
     Returns
     -------
     tuple[Figure, list[FigureRow]]
         The figure and the plotted values.
     """
-    predictors = ("train_mean", "additive", "linear", "linear_scgpt_pert", "gears")
-    fig, ax = plt.subplots(figsize=(7.5, 4.2))
-    width = 0.16
+    predictors = (
+        "train_mean",
+        "additive",
+        "additive_fallback",
+        "linear",
+        "linear_scgpt_both",
+        "gears",
+    )
+    fig, ax = plt.subplots(figsize=(7.5, 4.4))
+    width = 0.135
     centres = np.arange(len(SUBGROUPS))
     rows: list[FigureRow] = []
     for j, predictor in enumerate(predictors):
@@ -405,6 +426,16 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
                 & (summary["subgroup"] == subgroup)
                 & (summary["metric"] == METRIC)
             ].iloc[0]
+            if j == 0:
+                ax.text(
+                    centres[i],
+                    0.985,
+                    f"n = {int(row['n_total'])}",
+                    ha="center",
+                    va="top",
+                    fontsize=8,
+                    color="#444444",
+                )
             x = centres[i] + offset
             if not np.isfinite(row["mean"]):
                 ax.text(
@@ -455,25 +486,28 @@ def figure_subgroups(summary: pd.DataFrame) -> tuple[Figure, list[FigureRow]]:
     ax.set_ylim(0, 1.0)
     ax.set_ylabel("Pearson \u0394 (higher is better)")
     ax.set_title(
-        "Per-subgroup accuracy, mean of 3 split seeds (95% CI)",
+        "Accuracy by genes seen in training, mean of 3 split seeds (95% CI)",
         loc="left",
         fontsize=11,
     )
     ax.grid(axis="y", color="#e5e5e5", lw=0.8, zorder=0)
-    ax.legend(frameon=False, fontsize=8.5, ncol=3, loc="upper left")
+    ax.legend(
+        frameon=False, fontsize=8, ncol=3, loc="upper left", bbox_to_anchor=(0, 0.94)
+    )
     _style(ax)
     fig.text(
         0.01,
         0.01,
-        "n/d: not defined (additive predicts a zero change when no gene of the "
-        "perturbation was seen). Norman 2019, GEARS simulation split; all\n"
-        "models fit on the train set. 95% CI: bootstrap over perturbations "
-        "within split seeds. Subgroups as defined by GEARS (seen = train or "
-        "val single).",
+        "n: (perturbation, split) pairs over 3 seeds. n/d: not defined (additive "
+        "predicts a zero change when no gene has a training single). Norman 2019,\n"
+        "GEARS simulation split; every model fit on the train set; subgroups "
+        "count genes whose single is in the train set (GEARS' own labels also "
+        "count val).\n95% CI: bootstrap over perturbations within split seeds. "
+        "Pairs with no seen gene: 4-12 per split, descriptive only.",
         fontsize=7.5,
         color="#555555",
     )
-    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     return fig, rows
 
 
@@ -696,6 +730,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     manifest = read_manifest(args.manifest)
     gears_protocol = load_gears_protocol(args.results_root, manifest)
     summary = summarize(gears_protocol, metrics=[METRIC])
+    by_fit = summarize(gears_protocol, metrics=[METRIC], by=BY_FIT_SEEN)
     compute = cpu_seconds(gears_protocol)
     paper_copy = select_results(_load(args.results_root, manifest.ae_paper_copy))
     scperturb = select_results(_load(args.results_root, manifest.ae_scperturb))
@@ -703,7 +738,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     rows: list[FigureRow] = []
     for name, (fig, plotted) in (
         ("accuracy_vs_compute.png", figure_accuracy_vs_compute(summary, compute)),
-        ("subgroups.png", figure_subgroups(summary)),
+        ("subgroups.png", figure_subgroups(by_fit)),
         (
             "ahlmann_eltze_reproduction.png",
             figure_reproduction(paper_copy, scperturb, manifest),
