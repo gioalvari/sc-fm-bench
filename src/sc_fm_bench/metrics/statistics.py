@@ -22,6 +22,10 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
+from sc_fm_bench.logging import get_logger
+
+logger = get_logger(__name__)
+
 DEFAULT_N_RESAMPLES = 10_000
 DEFAULT_CONFIDENCE = 0.95
 DEFAULT_RNG_SEED = 0
@@ -79,7 +83,34 @@ def _check_confidence(confidence: float) -> None:
 def _finite_strata(strata: Sequence[ArrayLike]) -> list[np.ndarray]:
     arrays = [np.asarray(values, dtype=float).ravel() for values in strata]
     arrays = [values[np.isfinite(values)] for values in arrays]
-    return [values for values in arrays if values.size]
+    kept = [values for values in arrays if values.size]
+    if kept and len(kept) < len(arrays):
+        logger.warning(
+            "%d of %d strata have no finite value; the estimate is the mean "
+            "of the other %d stratum means",
+            len(arrays) - len(kept),
+            len(arrays),
+            len(kept),
+        )
+    return kept
+
+
+def count_finite_strata(strata: Sequence[ArrayLike]) -> int:
+    """Return the number of strata with at least one finite value.
+
+    Parameters
+    ----------
+    strata
+        Per-stratum values.
+
+    Returns
+    -------
+    int
+        Strata that enter :func:`stratified_bootstrap_mean`.
+    """
+    return sum(
+        bool(np.isfinite(np.asarray(values, dtype=float)).any()) for values in strata
+    )
 
 
 def stratified_bootstrap_mean(
@@ -92,8 +123,9 @@ def stratified_bootstrap_mean(
 
     Each stratum (one split seed) is resampled with replacement to its own
     size, independently of the others; the statistic is the unweighted mean
-    of the stratum means. Non-finite values are dropped first and empty
-    strata are ignored.
+    of the stratum means. Non-finite values are dropped first; strata left
+    empty are ignored with a logged warning (the estimate then averages
+    fewer strata; :func:`count_finite_strata` gives their number).
 
     Parameters
     ----------

@@ -103,6 +103,25 @@ def test_prepare_run_report(tmp_path: Path) -> None:
         app, ["compare", str(tmp_path / "results"), "--a", "nope", "--b", "linear"]
     )
     assert missing.exit_code != 0
+    unknown = runner.invoke(
+        app, ["report", str(tmp_path / "results"), "--metric", "pearson_delt"]
+    )
+    assert unknown.exit_code != 0
+    assert "Unknown metrics" in unknown.output
+    # A train+val run of the same predictors in the same tree is refused
+    # unless --allow-mixed, which shows each fit set in its own table.
+    tv = tmp_path / "config_tv.yaml"
+    tv.write_text(config.read_text() + "fit_on: train_val\n", encoding="utf-8")
+    assert runner.invoke(app, ["run", "--config", str(tv)]).exit_code == 0
+    refused = runner.invoke(app, ["report", str(tmp_path / "results")])
+    assert refused.exit_code != 0
+    assert "settings" in refused.output
+    allowed = runner.invoke(
+        app, ["report", str(tmp_path / "results"), "--allow-mixed", "--no-cell-eval"]
+    )
+    assert allowed.exit_code == 0, allowed.output
+    assert "baselines fit on train_val" in allowed.output
+    assert "baselines fit on train:" in allowed.output
 
 
 def test_evaluate_command(tmp_path: Path) -> None:

@@ -20,18 +20,20 @@ from sc_fm_bench.runner import (
     INTERVAL_PERTURBATION,
     INTERVAL_SEED_RANGE,
     INTERVALS,
+    MixedResultsError,
     add_common_subgroup,
+    available_metrics,
     compare_predictors,
     evaluate_external,
     export_split,
     format_comparison,
     format_table,
-    latest_results,
     load_raw,
     load_results,
     prepare,
     prepared_dir,
     run_benchmark,
+    select_results,
     split_seed_for,
     summarize,
     summarize_cell_eval,
@@ -110,15 +112,24 @@ def _tables(
     show_defined: bool = False,
     interval: str = INTERVAL_PERTURBATION,
     n_resamples: int = DEFAULT_N_RESAMPLES,
+    allow_mixed: bool = False,
 ) -> str:
     """Render the per-subgroup table and, if requested, the cell-eval table."""
-    summary = summarize(results, metrics, n_resamples=n_resamples, interval=interval)
+    summary = summarize(
+        results,
+        metrics,
+        n_resamples=n_resamples,
+        interval=interval,
+        allow_mixed=allow_mixed,
+    )
     text = f"Mean of per-seed means {INTERVAL_LABELS[interval]}"
     if interval == INTERVAL_PERTURBATION:
         text += f", {n_resamples:,} resamples"
     text += "\n" + format_table(summary, show_defined=show_defined)
     if cell_eval_metrics:
-        cell_eval = summarize_cell_eval(results, cell_eval_metrics)
+        cell_eval = summarize_cell_eval(
+            results, cell_eval_metrics, allow_mixed=allow_mixed
+        )
         if not cell_eval.empty:
             text += (
                 f"\n\n{CELL_EVAL_TABLE_NOTE} Mean of per-seed values "
@@ -127,10 +138,22 @@ def _tables(
     return text
 
 
-def _headline(config: BenchmarkConfig) -> list[str]:
-    """Headline metrics, plus the Ahlmann-Eltze metrics when they are scored."""
+def _headline(config: BenchmarkConfig, results: list[BenchmarkResult]) -> list[str]:
+    """Headline metrics present in ``results`` (plus Ahlmann-Eltze metrics).
+
+    DE recovery can be disabled or fail; its metrics are then left out of the
+    table printed after a run instead of failing at the end of the run.
+    """
     extra = list(AE_METRIC_COLUMNS) if config.ahlmann_eltze_metrics else []
-    return [*extra, *HEADLINE_METRICS]
+    known = available_metrics(results)
+    return [metric for metric in [*extra, *HEADLINE_METRICS] if metric in known]
+
+
+ALLOW_MIXED_HELP = (
+    "Accept results of several settings (split type, fit set) or of the same "
+    "predictor in several configurations: settings are shown as separate "
+    "tables, and the newest configuration of a duplicated predictor is kept."
+)
 
 
 KEEP_CELLEVAL_HELP = (
@@ -154,7 +177,7 @@ def run(
     typer.echo(
         _tables(
             add_common_subgroup(results),
-            _headline(specification),
+            _headline(specification, results),
             list(CELL_EVAL_REPORT_METRICS),
         )
     )
@@ -190,7 +213,11 @@ def evaluate(
         means=means,
     )
     typer.echo(
-        _tables([result], _headline(specification), list(CELL_EVAL_REPORT_METRICS))
+        _tables(
+            [result],
+            _headline(specification, [result]),
+            list(CELL_EVAL_REPORT_METRICS),
+        )
     )
 
 
@@ -222,6 +249,7 @@ def report(
         "stratified by split seed; seed_range: min-max of per-seed means",
     ),
     n_resamples: int = typer.Option(DEFAULT_N_RESAMPLES, min=1),
+    allow_mixed: bool = typer.Option(False, "--allow-mixed", help=ALLOW_MIXED_HELP),
 ) -> None:
     """Summarise result artifacts: mean of per-seed means and an interval.
 
@@ -232,27 +260,36 @@ def report(
     used, so a result found twice is counted once, and an ``all_common`` row
     compares predictors on a shared perturbation set. cell-eval metrics
     derived from predicted-cell DE are shown as ``n/c`` for mean-only
-    predictors (``cell_level_model`` false).
+    predictors (``cell_level_model`` false). Results of different split
+    types or fit sets, or the same predictor from several configurations,
+    are refused unless ``--allow-mixed`` is given (then each setting gets its
+    own table).
     """
     if interval not in INTERVALS:
         raise typer.BadParameter(f"--interval must be one of {INTERVALS}")
-    results = _load(results_dirs)
-    typer.echo(
-        _tables(
+    results = _load(results_dirs, allow_mixed)
+    try:
+        text = _tables(
             results,
             metric,
             cell_eval_metric if cell_eval else None,
             show_defined=show_defined,
             interval=interval,
             n_resamples=n_resamples,
+            allow_mixed=allow_mixed,
         )
-    )
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    typer.echo(text)
 
 
-def _load(results_dirs: list[Path]) -> list[BenchmarkResult]:
-    """Load result directories, keep the newest run per key, add all_common."""
+def _load(results_dirs: list[Path], allow_mixed: bool = False) -> list[BenchmarkResult]:
+    """Load result directories, keep one run per key, add all_common."""
     loaded = [r for directory in results_dirs for r in load_results(directory)]
-    return add_common_subgroup(latest_results(loaded))
+    try:
+        return add_common_subgroup(select_results(loaded, allow_mixed))
+    except MixedResultsError as error:
+        raise typer.BadParameter(str(error)) from error
 
 
 COMPARE_METRICS = [
@@ -280,6 +317,7 @@ def compare(
         None, help="Subgroups to show (repeatable; default all)"
     ),
     n_resamples: int = typer.Option(DEFAULT_N_RESAMPLES, min=1),
+    allow_mixed: bool = typer.Option(False, "--allow-mixed", help=ALLOW_MIXED_HELP),
 ) -> None:
     """Paired comparison A - B per perturbation, per subgroup.
 
@@ -289,12 +327,13 @@ def compare(
     """
     try:
         comparison = compare_predictors(
-            _load(results_dirs),
+            _load(results_dirs, allow_mixed),
             a,
             b,
             metrics=metric,
             subgroups=subgroup or None,
             n_resamples=n_resamples,
+            allow_mixed=allow_mixed,
         )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error

@@ -43,8 +43,8 @@ from matplotlib.figure import Figure
 from sc_fm_bench.runner import (
     BenchmarkResult,
     add_common_subgroup,
-    latest_results,
     load_results,
+    select_results,
     summarize,
 )
 
@@ -200,7 +200,7 @@ def load_gears_protocol(root: Path, manifest: Manifest) -> list[BenchmarkResult]
         for r in _load(root, manifest.scgpt_embeddings)
         if r.predictor in manifest.scgpt_predictors
     ]
-    return add_common_subgroup(latest_results(loaded))
+    return add_common_subgroup(select_results(loaded))
 
 
 def cpu_seconds(results: Sequence[BenchmarkResult]) -> pd.DataFrame:
@@ -697,8 +697,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     gears_protocol = load_gears_protocol(args.results_root, manifest)
     summary = summarize(gears_protocol, metrics=[METRIC])
     compute = cpu_seconds(gears_protocol)
-    paper_copy = latest_results(_load(args.results_root, manifest.ae_paper_copy))
-    scperturb = latest_results(_load(args.results_root, manifest.ae_scperturb))
+    paper_copy = select_results(_load(args.results_root, manifest.ae_paper_copy))
+    scperturb = select_results(_load(args.results_root, manifest.ae_scperturb))
 
     rows: list[FigureRow] = []
     for name, (fig, plotted) in (
