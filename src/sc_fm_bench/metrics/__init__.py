@@ -10,6 +10,8 @@ from sc_fm_bench.metrics.perturbation import per_perturbation_metrics, top_k_de_
 from sc_fm_bench.metrics.statistics import (
     PairedComparison,
     bootstrap_ci,
+    count_finite_strata,
+    gene_bootstrap_mean,
     paired_bootstrap,
     seed_range,
     stratified_bootstrap_mean,
@@ -25,7 +27,9 @@ __all__ = [
     "ahlmann_eltze_metrics",
     "bootstrap_ci",
     "centroid_accuracy",
+    "count_finite_strata",
     "de_recovery_at_matched_size",
+    "gene_bootstrap_mean",
     "paired_bootstrap",
     "pearson_delta_reference",
     "per_perturbation_metrics",

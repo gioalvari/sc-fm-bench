@@ -902,6 +902,22 @@ def test_fit_seen_labels_follow_the_fit_set(synthetic_config: BenchmarkConfig) -
         by=runner.BY_FIT_SEEN,
     )
     assert "combo_fit_seen2" in set(compared.subgroup)
+    genes = runner.compare_predictors(
+        results,
+        "additive_fallback",
+        "additive",
+        ["mse"],
+        subgroups=["all"],
+        n_resamples=100,
+        gene_bootstrap=True,
+    )
+    row = genes.iloc[0]
+    assert len(row.seed_diffs) == 3
+    assert row.mean_diff == pytest.approx(np.mean(row.seed_diffs))
+    assert row.gene_ci_low <= row.mean_diff <= row.gene_ci_high
+    text = runner.format_comparison(genes)
+    assert "genes resampled" in text and "per seed" in text
+    assert "genes resampled" not in runner.format_comparison(compared)
     with pytest.raises(ValueError, match="by must be"):
         runner.summarize(results, ["pearson_delta"], by="genes")
     # Parquet files written before fit_seen existed give subgroup "all" only.

@@ -332,6 +332,12 @@ def compare(
     n_resamples: int = typer.Option(DEFAULT_N_RESAMPLES, min=1),
     allow_mixed: bool = typer.Option(False, "--allow-mixed", help=ALLOW_MIXED_HELP),
     by: str = typer.Option(BY_SUBGROUP, help=BY_HELP),
+    gene_bootstrap: bool = typer.Option(
+        False,
+        "--gene-bootstrap",
+        help="Add a sensitivity interval that resamples target genes (a pair "
+        "follows both of its genes) instead of perturbations",
+    ),
 ) -> None:
     """Paired comparison A - B per perturbation, per subgroup.
 
@@ -349,12 +355,22 @@ def compare(
             n_resamples=n_resamples,
             allow_mixed=allow_mixed,
             by=by,
+            gene_bootstrap=gene_bootstrap,
         )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error
     typer.echo(
         f"Paired difference {a} - {b} per perturbation: mean of per-seed mean "
         f"differences, 95% CI from {n_resamples:,} bootstrap resamples of "
-        "perturbations stratified by split seed. Wins: pairs where each "
-        "predictor is better (ties: equal values).\n" + format_comparison(comparison)
+        "perturbations stratified by split seed; per seed: mean difference in "
+        "each split seed. Wins: pairs where each predictor is better (ties: "
+        "equal values)."
+        + (
+            " Genes resampled: bootstrap over target genes, a pair weighted by "
+            "the product of its genes' multiplicities (sensitivity analysis)."
+            if gene_bootstrap
+            else ""
+        )
+        + "\n"
+        + format_comparison(comparison)
     )

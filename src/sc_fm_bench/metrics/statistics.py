@@ -10,6 +10,10 @@ Two intervals are provided:
   observed splits.
 * :func:`paired_bootstrap`: model A minus model B on the same perturbations,
   with the same stratified bootstrap of the mean difference and win counts.
+* :func:`gene_bootstrap_mean`: a sensitivity analysis of the same estimate
+  that resamples target genes instead of perturbations, because a pair shares
+  each of its genes with other test perturbations (and singles), so
+  perturbations are not independent units.
 
 With three split seeds, a bootstrap over the three per-seed means is close to
 their min-max range and is not a 95% interval; :func:`seed_range` gives that
@@ -188,6 +192,9 @@ class PairedComparison:
         Pairs where B is better.
     ties
         Pairs with ``|A - B| <=`` :data:`TIE_TOLERANCE`.
+    stratum_diffs
+        Mean difference ``A - B`` in each stratum with pairs (per split seed),
+        in input order.
     """
 
     mean_a: float
@@ -200,6 +207,7 @@ class PairedComparison:
     wins_a: int
     wins_b: int
     ties: int
+    stratum_diffs: tuple[float, ...] = ()
 
 
 def paired_bootstrap(
@@ -267,7 +275,91 @@ def paired_bootstrap(
         wins_a=int((better & ~tie).sum()),
         wins_b=int((~better & ~tie).sum()),
         ties=int(tie.sum()),
+        stratum_diffs=tuple(float(d.mean()) for d in diffs),
     )
+
+
+def gene_bootstrap_mean(
+    strata: Sequence[ArrayLike],
+    genes: Sequence[Sequence[Sequence[str]]],
+    n_resamples: int = DEFAULT_N_RESAMPLES,
+    confidence: float = DEFAULT_CONFIDENCE,
+    seed: int = DEFAULT_RNG_SEED,
+) -> tuple[float, float, float]:
+    """Mean of stratum means with a bootstrap over target genes.
+
+    Each resample draws the target genes (the union over all strata) with
+    replacement; a perturbation enters with the product of the multiplicities
+    of its genes, so a pair follows both of its genes and drops out when
+    either is not drawn. The statistic is the mean over strata of the
+    weighted stratum means (strata with zero weight are skipped). The
+    product weighting approximates a two-way cluster bootstrap; use it as a
+    sensitivity analysis of :func:`stratified_bootstrap_mean`, not as the
+    primary interval.
+
+    Parameters
+    ----------
+    strata
+        Per-stratum values (e.g. per-perturbation differences of one split).
+    genes
+        Per stratum, the target genes of each value (same order).
+    n_resamples
+        Number of bootstrap resamples.
+    confidence
+        Coverage of the interval.
+    seed
+        RNG seed.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        ``(estimate, low, high)``; the estimate equals that of
+        :func:`stratified_bootstrap_mean`. All NaN without finite values.
+    """
+    _check_confidence(confidence)
+    if n_resamples < 1:
+        raise ValueError("n_resamples must be positive.")
+    if len(strata) != len(genes):
+        raise ValueError("strata and genes need the same number of strata.")
+    values: list[np.ndarray] = []
+    members: list[list[Sequence[str]]] = []
+    for stratum, stratum_genes in zip(strata, genes, strict=True):
+        array = np.asarray(stratum, dtype=float).ravel()
+        if array.size != len(stratum_genes):
+            raise ValueError("Each value needs its list of target genes.")
+        keep = np.isfinite(array)
+        if keep.any():
+            values.append(array[keep])
+            members.append([g for g, k in zip(stratum_genes, keep, strict=True) if k])
+    if not values:
+        return float("nan"), float("nan"), float("nan")
+    estimate = float(np.mean([v.mean() for v in values]))
+    universe = sorted(
+        {gene for stratum in members for item in stratum for gene in item}
+    )
+    position = {gene: i for i, gene in enumerate(universe)}
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, len(universe), size=(n_resamples, len(universe)))
+    counts = np.zeros((n_resamples, len(universe)))
+    np.add.at(counts, (np.arange(n_resamples)[:, None], draws), 1.0)
+    means = np.full((n_resamples, len(values)), np.nan)
+    for j, (stratum_values, stratum_members) in enumerate(
+        zip(values, members, strict=True)
+    ):
+        weights = np.ones((n_resamples, stratum_values.size))
+        for k, item in enumerate(stratum_members):
+            for gene in item:
+                weights[:, k] *= counts[:, position[gene]]
+        total = weights.sum(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            means[:, j] = np.where(total > 0, weights @ stratum_values / total, np.nan)
+    valid = np.isfinite(means)
+    n_valid = valid.sum(axis=1)
+    boot = np.where(valid, means, 0.0).sum(axis=1) / np.maximum(n_valid, 1)
+    boot = boot[n_valid > 0]
+    alpha = (1 - confidence) / 2
+    low, high = np.quantile(boot, [alpha, 1 - alpha])
+    return estimate, float(low), float(high)
 
 
 def seed_range(values: ArrayLike) -> tuple[float, float]:

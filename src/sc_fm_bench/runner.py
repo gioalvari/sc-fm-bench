@@ -70,6 +70,7 @@ from sc_fm_bench.metrics.perturbation import per_perturbation_metrics, top_k_de_
 from sc_fm_bench.metrics.statistics import (
     DEFAULT_N_RESAMPLES,
     DEFAULT_RNG_SEED,
+    gene_bootstrap_mean,
     paired_bootstrap,
     seed_range,
     stratified_bootstrap_mean,
@@ -2058,6 +2059,9 @@ COMPARISON_COLUMNS = (
     "wins_b",
     "ties",
     "lower_is_better",
+    "seed_diffs",
+    "gene_ci_low",
+    "gene_ci_high",
 )
 
 
@@ -2071,6 +2075,7 @@ def compare_predictors(
     seed: int = DEFAULT_RNG_SEED,
     allow_mixed: bool = False,
     by: str = BY_SUBGROUP,
+    gene_bootstrap: bool = False,
 ) -> pd.DataFrame:
     """Paired comparison of predictor ``a`` against ``b``, per subgroup.
 
@@ -2081,7 +2086,11 @@ def compare_predictors(
     and win counts say on how many pairs each is better (lower is better for
     :func:`lower_is_better` metrics). ``all_common`` uses the common set of
     every loaded predictor, as in :func:`summarize`. Pairs are only formed
-    within one setting (dataset, split type, fit set).
+    within one setting (dataset, split type, fit set). ``seed_diffs`` holds
+    the mean difference per split seed. With ``gene_bootstrap``, a
+    sensitivity interval that resamples target genes instead of
+    perturbations (:func:`~sc_fm_bench.metrics.statistics.gene_bootstrap_mean`)
+    fills ``gene_ci_low``/``gene_ci_high``.
 
     Parameters
     ----------
@@ -2103,6 +2112,8 @@ def compare_predictors(
         Passed to :func:`select_results`.
     by
         Subgroup definition, as in :func:`summarize`.
+    gene_bootstrap
+        Also compute the gene-level bootstrap interval.
 
     Returns
     -------
@@ -2148,6 +2159,17 @@ def compare_predictors(
             n_resamples=n_resamples,
             seed=seed,
         )
+        gene_low = gene_high = float("nan")
+        if gene_bootstrap:
+            _, gene_low, gene_high = gene_bootstrap_mean(
+                [(part["a"] - part["b"]).to_numpy(dtype=float) for part in parts],
+                [
+                    [label_genes(str(label)) for label in part["perturbation"]]
+                    for part in parts
+                ],
+                n_resamples=n_resamples,
+                seed=seed,
+            )
         rows.append(
             {
                 **dict(zip(group_keys, key, strict=True)),
@@ -2164,6 +2186,9 @@ def compare_predictors(
                 "wins_b": comparison.wins_b,
                 "ties": comparison.ties,
                 "lower_is_better": lower,
+                "seed_diffs": comparison.stratum_diffs,
+                "gene_ci_low": gene_low,
+                "gene_ci_high": gene_high,
             }
         )
     return pd.DataFrame(rows, columns=list(COMPARISON_COLUMNS))
@@ -2198,12 +2223,14 @@ def format_comparison(comparison: pd.DataFrame) -> str:
     -------
     str
         One table per setting (split type, fit set), one row per (dataset,
-        subgroup, metric): ``n`` pairs, both means, ``A - B [95% CI]`` and
-        ``A better / B better / ties``.
+        subgroup, metric): ``n`` pairs, both means, ``A - B [95% CI]``, the
+        per-seed mean differences, ``A better / B better / ties`` and, when
+        computed, the gene-level bootstrap interval.
     """
     if comparison.empty:
         return "No paired values found."
     a, b = comparison["a"].iloc[0], comparison["b"].iloc[0]
+    with_genes = bool(np.isfinite(comparison["gene_ci_low"].astype(float)).any())
     header = [
         "dataset",
         "subgroup",
@@ -2212,8 +2239,11 @@ def format_comparison(comparison: pd.DataFrame) -> str:
         a,
         b,
         f"{a} - {b} [95% CI]",
+        "per seed",
         f"{a} better / {b} better / ties",
     ]
+    if with_genes:
+        header.append("95% CI, genes resampled")
     tables: list[str] = []
     for title, block in _by_setting(comparison):
         lines = [title] if title else []
@@ -2234,8 +2264,14 @@ def format_comparison(comparison: pd.DataFrame) -> str:
                 f"{row['mean_a']:.3f}",
                 f"{row['mean_b']:.3f}",
                 diff,
+                " / ".join(f"{value:+.3f}" for value in row["seed_diffs"]),
                 f"{row['wins_a']} / {row['wins_b']} / {row['ties']}",
             ]
+            if with_genes:
+                low, high = row["gene_ci_low"], row["gene_ci_high"]
+                cells.append(
+                    f"[{low:+.3f}, {high:+.3f}]" if np.isfinite(low) else "n/a"
+                )
             lines.append("| " + " | ".join(cells) + " |")
         tables.append("\n".join(lines))
     return "\n\n".join(tables)

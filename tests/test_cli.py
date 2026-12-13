@@ -99,6 +99,27 @@ def test_prepare_run_report(tmp_path: Path) -> None:
     assert compared.exit_code == 0, compared.output
     assert "| synthetic | all_common | pearson_delta |" in compared.output
     assert "mse_top20de (lower better)" in compared.output
+    assert "per seed" in compared.output
+    gene_level = runner.invoke(
+        app,
+        [
+            "compare",
+            str(tmp_path / "results"),
+            "--a",
+            "additive",
+            "--b",
+            "linear",
+            "--metric",
+            "pearson_delta",
+            "--n-resamples",
+            "100",
+            "--gene-bootstrap",
+            "--by",
+            "fit_seen",
+        ],
+    )
+    assert gene_level.exit_code == 0, gene_level.output
+    assert "genes resampled" in gene_level.output
     missing = runner.invoke(
         app, ["compare", str(tmp_path / "results"), "--a", "nope", "--b", "linear"]
     )
