@@ -14,7 +14,9 @@ from sc_fm_bench.metrics.statistics import DEFAULT_N_RESAMPLES
 from sc_fm_bench.models.predictors import PREDICTORS
 from sc_fm_bench.results import BenchmarkResult
 from sc_fm_bench.runner import (
+    BY_SUBGROUP,
     CELL_EVAL_REPORT_METRICS,
+    GROUPINGS,
     HEADLINE_METRICS,
     INTERVAL_LABELS,
     INTERVAL_PERTURBATION,
@@ -113,6 +115,7 @@ def _tables(
     interval: str = INTERVAL_PERTURBATION,
     n_resamples: int = DEFAULT_N_RESAMPLES,
     allow_mixed: bool = False,
+    by: str = BY_SUBGROUP,
 ) -> str:
     """Render the per-subgroup table and, if requested, the cell-eval table."""
     summary = summarize(
@@ -121,6 +124,7 @@ def _tables(
         n_resamples=n_resamples,
         interval=interval,
         allow_mixed=allow_mixed,
+        by=by,
     )
     text = f"Mean of per-seed means {INTERVAL_LABELS[interval]}"
     if interval == INTERVAL_PERTURBATION:
@@ -156,6 +160,11 @@ ALLOW_MIXED_HELP = (
 )
 
 
+BY_HELP = (
+    "Subgroups: 'subgroup' = the split's labels (GEARS: a gene is seen if its "
+    "single is in train or val); 'fit_seen' = number of target genes with a "
+    "single among the perturbations the baselines were fitted on."
+)
 KEEP_CELLEVAL_HELP = (
     "Keep cell-eval's full DE tables (pred_de.csv, real_de.csv); by default "
     "only results.csv and agg_results.csv are kept."
@@ -250,6 +259,7 @@ def report(
     ),
     n_resamples: int = typer.Option(DEFAULT_N_RESAMPLES, min=1),
     allow_mixed: bool = typer.Option(False, "--allow-mixed", help=ALLOW_MIXED_HELP),
+    by: str = typer.Option(BY_SUBGROUP, help=BY_HELP),
 ) -> None:
     """Summarise result artifacts: mean of per-seed means and an interval.
 
@@ -267,6 +277,8 @@ def report(
     """
     if interval not in INTERVALS:
         raise typer.BadParameter(f"--interval must be one of {INTERVALS}")
+    if by not in GROUPINGS:
+        raise typer.BadParameter(f"--by must be one of {GROUPINGS}")
     results = _load(results_dirs, allow_mixed)
     try:
         text = _tables(
@@ -277,6 +289,7 @@ def report(
             interval=interval,
             n_resamples=n_resamples,
             allow_mixed=allow_mixed,
+            by=by,
         )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error
@@ -318,6 +331,7 @@ def compare(
     ),
     n_resamples: int = typer.Option(DEFAULT_N_RESAMPLES, min=1),
     allow_mixed: bool = typer.Option(False, "--allow-mixed", help=ALLOW_MIXED_HELP),
+    by: str = typer.Option(BY_SUBGROUP, help=BY_HELP),
 ) -> None:
     """Paired comparison A - B per perturbation, per subgroup.
 
@@ -334,6 +348,7 @@ def compare(
             subgroups=subgroup or None,
             n_resamples=n_resamples,
             allow_mixed=allow_mixed,
+            by=by,
         )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error

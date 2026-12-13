@@ -88,6 +88,7 @@ from sc_fm_bench.tasks.split_gears import (
     GEARS_COMPAT,
     GearsCompat,
     PerturbationSplit,
+    fit_seen_counts,
     simulation_split,
 )
 
@@ -95,6 +96,13 @@ logger = get_logger(__name__)
 
 SPLIT_COL = "split"
 SUBGROUP_COL = "subgroup"
+# Number of target genes with a single perturbation in the fit set (0/1/2).
+FIT_SEEN_COL = "fit_seen"
+# Per-perturbation label columns (not metrics) of the result parquet files.
+LABEL_COLUMNS = (SUBGROUP_COL, FIT_SEEN_COL)
+BY_SUBGROUP = "subgroup"
+BY_FIT_SEEN = "fit_seen"
+GROUPINGS = (BY_SUBGROUP, BY_FIT_SEEN)
 PREPARED_H5AD = "prepared.h5ad"
 SPLIT_JSON = "split.json"
 HEADLINE_METRICS = (
@@ -696,8 +704,12 @@ def score_predictions(
     Returns
     -------
     pandas.DataFrame
-        One row per test perturbation with ``subgroup`` and metric columns:
-        control-referenced delta metrics, Systema perturbed-centroid Pearson
+        One row per test perturbation with ``subgroup`` (the split's label,
+        e.g. GEARS' ``combo_seen2``), ``fit_seen`` (how many of its target
+        genes have a single perturbation among the perturbations predictors
+        are fitted on, see
+        :func:`~sc_fm_bench.tasks.split_gears.fit_seen_counts`) and metric
+        columns: control-referenced delta metrics, Systema perturbed-centroid Pearson
         deltas, centroid accuracy and, with ``real_de``, ``de_n_real``,
         ``de_overlap_at_k`` and ``de_average_precision``.
     """
@@ -721,6 +733,8 @@ def score_predictions(
     frame.insert(
         0, SUBGROUP_COL, [prepared.split.test_subgroup[p] for p in frame.index]
     )
+    seen = fit_seen_counts(prepared.split, [str(x) for x in prepared.train_means.index])
+    frame.insert(1, FIT_SEEN_COL, [seen[p] for p in frame.index])
     return frame
 
 
@@ -747,7 +761,7 @@ def aggregate_by_subgroup(
         number of perturbations per subgroup, and number of non-NaN values
         per subgroup and metric.
     """
-    numeric = frame.drop(columns=[SUBGROUP_COL])
+    numeric = frame.drop(columns=list(LABEL_COLUMNS), errors="ignore")
     groups: dict[str, pd.DataFrame] = {ALL_SUBGROUP: numeric}
     for name, block in numeric.groupby(frame[SUBGROUP_COL]):
         groups[str(name)] = block
@@ -1499,7 +1513,7 @@ def _common_labels(
     """
     shared = set.intersection(*(set(frames[i].index) for i in present))
     columns = sorted(
-        {c for i in present for c in frames[i].columns if c != SUBGROUP_COL}
+        {c for i in present for c in frames[i].columns if c not in LABEL_COLUMNS}
     )
     defined = {
         i: {
@@ -1674,10 +1688,52 @@ def check_metrics(results: Sequence[BenchmarkResult], metrics: Sequence[str]) ->
         raise ValueError(f"Unknown metrics {unknown}; available: {sorted(known)}")
 
 
-def _frame_blocks(frame: pd.DataFrame) -> dict[str, pd.Index]:
-    """Perturbation labels of ``all`` and of each subgroup of one result."""
+def fit_seen_label(perturbation: str, n_seen: int) -> str:
+    """Return the fit-set subgroup of a test perturbation.
+
+    Parameters
+    ----------
+    perturbation
+        Package label (``"A"`` or ``"A+B"``).
+    n_seen
+        Target genes with a single perturbation in the fit set.
+
+    Returns
+    -------
+    str
+        ``"combo_fit_seen<n>"`` for pairs, ``"single_fit_seen<n>"`` for
+        singles.
+    """
+    kind = "combo" if is_combo(perturbation) else "single"
+    return f"{kind}_fit_seen{n_seen}"
+
+
+def _check_by(by: str) -> None:
+    if by not in GROUPINGS:
+        raise ValueError(f"by must be one of {GROUPINGS}, got {by!r}")
+
+
+def _frame_blocks(frame: pd.DataFrame, by: str = BY_SUBGROUP) -> dict[str, pd.Index]:
+    """Perturbation labels of ``all`` and of each subgroup of one result.
+
+    With ``by="fit_seen"`` the subgroups are :func:`fit_seen_label` groups;
+    a parquet file written before ``fit_seen`` existed yields ``all`` only.
+    """
     blocks: dict[str, pd.Index] = {ALL_SUBGROUP: frame.index}
-    for name, block in frame.groupby(SUBGROUP_COL):
+    if by == BY_FIT_SEEN:
+        if FIT_SEEN_COL not in frame:
+            logger.warning("No %s column: only subgroup 'all' is reported", by)
+            return blocks
+        labels = pd.Series(
+            [
+                fit_seen_label(str(label), int(n))
+                for label, n in zip(frame.index, frame[FIT_SEEN_COL], strict=True)
+            ],
+            index=frame.index,
+        )
+    else:
+        labels = frame[SUBGROUP_COL]
+    for name, block in frame.groupby(labels):
         blocks[str(name)] = block.index
     return blocks
 
@@ -1686,6 +1742,7 @@ def per_perturbation_values(
     results: Sequence[BenchmarkResult],
     metrics: Sequence[str],
     allow_mixed: bool = False,
+    by: str = BY_SUBGROUP,
 ) -> pd.DataFrame:
     """Per-perturbation values in long format, per subgroup incl. ``all_common``.
 
@@ -1701,6 +1758,10 @@ def per_perturbation_values(
         Metric columns to extract.
     allow_mixed
         Passed to :func:`select_results`.
+    by
+        ``"subgroup"`` (the split's own labels, e.g. GEARS subgroups) or
+        ``"fit_seen"`` (:func:`fit_seen_label`: target genes with a single
+        in the fit set).
 
     Returns
     -------
@@ -1709,6 +1770,7 @@ def per_perturbation_values(
         perturbation), ``value`` NaN where undefined. Results without a
         parquet file contribute no rows.
     """
+    _check_by(by)
     latest = select_results(results, allow_mixed)
     frames: dict[int, pd.DataFrame] = {}
     groups: dict[tuple[str, str, str, int], list[int]] = {}
@@ -1725,7 +1787,7 @@ def per_perturbation_values(
         _, defined, common = _common_labels(present, frames)
         for i in present:
             result, frame = latest[i], frames[i]
-            blocks = _frame_blocks(frame)
+            blocks = _frame_blocks(frame, by)
             for metric in metrics:
                 if metric not in frame:
                     continue
@@ -1772,6 +1834,7 @@ def summarize(
     interval: str = INTERVAL_PERTURBATION,
     seed: int = DEFAULT_RNG_SEED,
     allow_mixed: bool = False,
+    by: str = BY_SUBGROUP,
 ) -> pd.DataFrame:
     """Aggregate results across seeds: mean of per-seed means and an interval.
 
@@ -1800,6 +1863,11 @@ def summarize(
         RNG seed of the bootstrap.
     allow_mixed
         Passed to :func:`select_results`.
+    by
+        ``"subgroup"`` (default): the subgroups stored in the results (the
+        split's labels). ``"fit_seen"``: subgroups by the number of target
+        genes with a single in the fit set (:func:`fit_seen_label`),
+        computed from the per-perturbation files.
 
     Returns
     -------
@@ -1821,8 +1889,15 @@ def summarize(
     """
     if interval not in INTERVALS:
         raise ValueError(f"interval must be one of {INTERVALS}, got {interval!r}")
+    _check_by(by)
     latest = select_results(results, allow_mixed)
     check_metrics(latest, metrics)
+    if by == BY_FIT_SEEN:
+        long = per_perturbation_values(latest, metrics, allow_mixed=True, by=by)
+        summary = _aggregate_seeds(_rows_from_long(long))
+        if interval == INTERVAL_SEED_RANGE or summary.empty:
+            return summary
+        return _add_intervals(summary, long, latest, n_resamples, seed)
     rows: list[dict[str, Any]] = []
     for result in latest:
         for subgroup, subgroup_metrics in result.metrics.items():
@@ -1852,6 +1927,24 @@ def summarize(
         return summary
     long = per_perturbation_values(latest, metrics, allow_mixed=True)
     return _add_intervals(summary, long, latest, n_resamples, seed)
+
+
+def _rows_from_long(long: pd.DataFrame) -> list[dict[str, Any]]:
+    """Per-seed rows (as built from result JSONs) from long-format values."""
+    keys = [*SETTING_COLUMNS, "predictor", "subgroup", "metric", "seed"]
+    rows: list[dict[str, Any]] = []
+    for key, block in long.groupby(keys, sort=True):
+        values = block["value"].to_numpy(dtype=float)
+        defined = np.isfinite(values)
+        rows.append(
+            {
+                **dict(zip(keys, key, strict=True)),
+                "value": float(values[defined].mean()) if defined.any() else None,
+                "n_perturbations": int(values.size),
+                "n_defined": int(defined.sum()),
+            }
+        )
+    return rows
 
 
 def _seed_keys(
@@ -1977,6 +2070,7 @@ def compare_predictors(
     n_resamples: int = DEFAULT_N_RESAMPLES,
     seed: int = DEFAULT_RNG_SEED,
     allow_mixed: bool = False,
+    by: str = BY_SUBGROUP,
 ) -> pd.DataFrame:
     """Paired comparison of predictor ``a`` against ``b``, per subgroup.
 
@@ -2007,6 +2101,8 @@ def compare_predictors(
         RNG seed of the bootstrap.
     allow_mixed
         Passed to :func:`select_results`.
+    by
+        Subgroup definition, as in :func:`summarize`.
 
     Returns
     -------
@@ -2021,7 +2117,7 @@ def compare_predictors(
     """
     selected = select_results(results, allow_mixed)
     check_metrics(selected, metrics)
-    long = per_perturbation_values(selected, metrics, allow_mixed=True)
+    long = per_perturbation_values(selected, metrics, allow_mixed=True, by=by)
     for name in (a, b):
         if not (long["predictor"] == name).any():
             raise ValueError(f"No per-perturbation results for predictor {name!r}")

@@ -844,3 +844,69 @@ def test_additive_fallback_is_defined_everywhere(
     assert fallback.n_defined["all"]["pearson_delta"] == fallback.n_perturbations["all"]
     additive = by_name["additive"]
     assert additive.n_defined["all"]["pearson_delta"] < additive.n_perturbations["all"]
+
+
+def test_fit_seen_labels_follow_the_fit_set(synthetic_config: BenchmarkConfig) -> None:
+    """fit_seen counts singles in the fit set; train+val reproduces GEARS labels."""
+    seen_in_label = {
+        "combo_seen0": 0,
+        "combo_seen1": 1,
+        "combo_seen2": 2,
+        "unseen_single": 0,
+    }
+    predictors = [
+        PredictorSpec(name="additive"),
+        PredictorSpec(name="additive_fallback"),
+    ]
+    for fit_on in ("train", "train_val"):
+        config = synthetic_config.model_copy(
+            update={"fit_on": fit_on, "predictors": predictors}
+        )
+        frame = runner.score_predictions(
+            runner.prepare(config),
+            runner.prepare(config).test_truth,
+        )
+        expected = frame["subgroup"].map(seen_in_label)
+        if fit_on == "train_val":
+            assert (frame["fit_seen"] == expected).all()
+        else:
+            assert (frame["fit_seen"] <= expected).all()
+    config = synthetic_config.model_copy(update={"predictors": predictors})
+    results = runner.add_common_subgroup(runner.run_benchmark(config))
+    summary = runner.summarize(
+        results, ["pearson_delta"], n_resamples=50, by=runner.BY_FIT_SEEN
+    )
+    groups = set(summary["subgroup"])
+    assert {"all", "all_common"} <= groups
+    assert groups - {"all", "all_common"} <= {
+        "combo_fit_seen0",
+        "combo_fit_seen1",
+        "combo_fit_seen2",
+        "single_fit_seen0",
+    }
+    both = summary[summary.subgroup == "combo_fit_seen2"].set_index("predictor")
+    assert both.loc["additive", "mean"] == pytest.approx(
+        both.loc["additive_fallback", "mean"]
+    )
+    by_label = runner.summarize(results, ["pearson_delta"], n_resamples=50)
+    same = ["predictor", "subgroup", "mean"]
+    pd.testing.assert_frame_equal(
+        summary[summary.subgroup == "all"][same].reset_index(drop=True),
+        by_label[by_label.subgroup == "all"][same].reset_index(drop=True),
+    )
+    compared = runner.compare_predictors(
+        results,
+        "additive_fallback",
+        "additive",
+        ["pearson_delta"],
+        by=runner.BY_FIT_SEEN,
+    )
+    assert "combo_fit_seen2" in set(compared.subgroup)
+    with pytest.raises(ValueError, match="by must be"):
+        runner.summarize(results, ["pearson_delta"], by="genes")
+    # Parquet files written before fit_seen existed give subgroup "all" only.
+    for result in results:
+        path = str(result.per_perturbation_path)
+        pd.read_parquet(path).drop(columns="fit_seen").to_parquet(path)
+    old = runner.summarize(results, ["pearson_delta"], n_resamples=20, by="fit_seen")
+    assert set(old["subgroup"]) == {"all", "all_common"}

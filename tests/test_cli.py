@@ -103,6 +103,14 @@ def test_prepare_run_report(tmp_path: Path) -> None:
         app, ["compare", str(tmp_path / "results"), "--a", "nope", "--b", "linear"]
     )
     assert missing.exit_code != 0
+    by_fit = runner.invoke(
+        app,
+        ["report", str(tmp_path / "results"), "--by", "fit_seen", "--no-cell-eval"],
+    )
+    assert by_fit.exit_code == 0, by_fit.output
+    assert "_fit_seen" in by_fit.output
+    bad_by = runner.invoke(app, ["report", str(tmp_path / "results"), "--by", "x"])
+    assert bad_by.exit_code != 0
     unknown = runner.invoke(
         app, ["report", str(tmp_path / "results"), "--metric", "pearson_delt"]
     )
