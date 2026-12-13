@@ -70,6 +70,8 @@ train + val). `test` cells must not be read before predictions are final.
   "model": "scgpt",
   "model_revision": "<weights id or checksum>",
   "seed": 0,
+  "training_seed": 0,
+  "train_git_commit": "<commit of this repository, -dirty if modified>",
   "gpu_hours": 3.2,
   "cpu_hours": 0.4,
   "n_parameters": 51000000,
@@ -94,7 +96,8 @@ prediction (e.g. with `synthesize_cells`). It is copied to the result.
 `cpu_hours` (process CPU time) and `package_versions` (the model
 environment) are stored as `compute.cpu_hours` and
 `compute.model_package_versions`; `compute.package_versions` always describes
-the scoring environment.
+the scoring environment. `training_seed` (RNG seed used for training) and
+`train_git_commit` (commit the model runner ran from) go to `compute.extra`.
 
 ## 4. Scoring
 

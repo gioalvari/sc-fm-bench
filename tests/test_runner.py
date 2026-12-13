@@ -114,6 +114,8 @@ def test_evaluate_external_perfect_predictions(
             {
                 "model": "oracle",
                 "seed": 0,
+                "training_seed": 7,
+                "train_git_commit": "abc123-dirty",
                 "gpu_hours": 1.5,
                 "n_parameters": 10,
                 "finetune_budget": {"epochs": 1},
@@ -123,6 +125,9 @@ def test_evaluate_external_perfect_predictions(
     result = runner.evaluate_external(config, predictions, sidecar, "oracle")
     assert result.source == "external"
     assert result.compute.gpu_hours == 1.5
+    assert result.compute.extra["training_seed"] == 7
+    assert result.compute.extra["train_git_commit"] == "abc123-dirty"
+    assert result.fit_on == config.fit_on
     assert result.metrics["all"]["pearson_delta"] == pytest.approx(1.0)
     assert result.metrics["all"]["centroid_accuracy"] == pytest.approx(1.0)
     assert result.cell_eval

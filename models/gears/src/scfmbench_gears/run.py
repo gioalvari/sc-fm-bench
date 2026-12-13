@@ -42,6 +42,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+from sc_fm_bench.compute import git_commit
 from sc_fm_bench.models.cells import synthesize_cells
 
 logger = logging.getLogger("scfmbench_gears")
@@ -530,6 +531,9 @@ def run(
         "model": "gears",
         "model_revision": f"cell-gears=={metadata.version('cell-gears')}",
         "seed": seed,
+        # random, numpy and torch are seeded with the run seed.
+        "training_seed": seed,
+        "train_git_commit": git_commit(),
         "gpu_hours": 0.0 if device_name == "cpu" else total_hours,
         "cpu_hours": _cpu_hours(),
         "n_parameters": n_parameters,
