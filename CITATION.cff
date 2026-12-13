@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use sc-fm-bench, please cite this software."
 title: "sc-fm-bench: a reproducible audit of single-cell foundation models for perturbation prediction"
-version: 0.1.0
-date-released: 2026-11-07
+version: 0.2.0
+date-released: 2026-12-13
 authors:
   - family-names: Alvari
     given-names: Giordano
