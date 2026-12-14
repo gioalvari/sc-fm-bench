@@ -3,7 +3,8 @@
 **Do deep perturbation models beat simple baselines, and at what compute
 cost? A reproducible audit on Norman 2019.**
 
-Giordano Alvari · [write-up](docs/blog/2026-12-perturbation-audit.md) ·
+Giordano Alvari · version 0.2.0 (2026-12-13) ·
+[write-up](docs/blog/2026-12-perturbation-audit.md) ·
 [full results](docs/RESULTS.md) · [methods](docs/METHODS.md) ·
 [protocol](PROTOCOL.md)
 
@@ -17,18 +18,26 @@ Recent benchmarks report that they do not beat simple baselines, but they
 rarely report what the deep models cost to run. We built a harness that scores
 every predictor on the same split with the same metric code and records CPU
 time, parameters, code commit and package versions for every run. On the
-Norman et al. 2019 CRISPRa screen (105 single genes, 131 gene pairs, K562
-cells), we reproduced the GEARS simulation split exactly and compared GEARS
-with four baselines and with linear models built on pretrained scGPT
-embeddings. A training-free **additive** baseline, which predicts a gene pair
-as the sum of its two single-gene effects, scored a Pearson Δ of **0.746**
-against **0.616** for GEARS. It ran in 0.04 CPU seconds; GEARS took
-**17 CPU hours per seed**, about 250,000 times more. No model beat the
-training-set mean on unseen single genes. We also reproduced the published
-baseline numbers of Ahlmann-Eltze et al. (Nat Methods 2025) exactly, per
-perturbation. A pre-registered follow-up asked whether measured knockdown
-profiles help prioritise causal genes at blood-trait GWAS loci. They did not,
-so predicted profiles were not tested.
+Norman et al. 2019 CRISPRa screen (K562 cells), we reproduced the GEARS
+simulation split exactly and compared GEARS with simple baselines and with
+linear models built on pretrained scGPT embeddings, all fitted on the same
+training perturbations. On gene pairs with at least one gene whose single
+perturbation is in the training set, a training-free **additive** baseline
+(control plus the two single-gene effects) had a higher Pearson Δ than GEARS:
++0.234 [95% CI +0.198, +0.277] when both genes were in training (39 of 39
+pairs better) and +0.094 [+0.054, +0.132] when one was. It is not defined
+elsewhere; scoring those cases as 0 makes it worse than GEARS on the full
+test set, while a variant that uses the mean training effect for missing genes
+is better than GEARS on the full set (+0.132 [+0.118, +0.147]). GEARS took
+17.0-17.6 CPU hours per split; the additive model under 0.04 CPU seconds.
+GEARS had the lowest top-20-DE error of all models except the post hoc
+additive variant, and beat the trained linear model and the training mean on
+4 of 7 metrics. We also
+reproduced the published baseline numbers of Ahlmann-Eltze et al. (Nat
+Methods 2025) exactly, per perturbation. A follow-up on GWAS gene
+prioritisation with measured knockdown profiles was stopped by its go/no-go
+rule; a positive control added afterwards shows the decisive test had little
+power, so that result is inconclusive.
 
 ## 1. Introduction
 
@@ -56,8 +65,10 @@ models, on one shared harness:
 3. **DE recovery.** Do predictions recover the genes that are differentially
    expressed (DE) in held-out cells?
 
-These questions were written down before the runs, in
-[PROTOCOL.md](PROTOCOL.md).
+The questions were drafted in [PROTOCOL.md](PROTOCOL.md) before the first
+runs but were not frozen. Several analysis choices were made after results
+were seen (training set of the baselines, intervals, fit-set subgroups, the
+primary contrast); the protocol's change log lists each with its commit.
 
 ## 2. Methods
 
@@ -73,9 +84,15 @@ perturbed gene. Facts about each dataset are in
 **Splits.** Two protocols:
 
 - *GEARS simulation split* (main protocol). Re-implemented and checked against
-  the GEARS sampling code; it matches GEARS' own split for seeds 1-5. Test
-  perturbations fall into four subgroups: unseen single genes, and pairs with
-  0, 1 or 2 genes seen as singles in training. 3 split seeds.
+  the GEARS sampling code; it matches GEARS' own split for seeds 1-5. 3 split
+  seeds, 97-106 test perturbations per split (303 in total). Every model is
+  fitted on the train perturbations only; GEARS uses validation to pick its
+  epoch. Test perturbations are grouped by how many of their genes have a
+  single perturbation in the training set: pairs with 0, 1 or 2 such genes
+  (`combo_fit_seen0/1/2`; 39, 147 and 39 over the three splits) and single
+  genes not in training (`single_fit_seen0`; 78). GEARS' own subgroup labels
+  also count validation singles as seen; they are reported as a secondary
+  grouping.
 - *Ahlmann-Eltze double-perturbation protocol*. All singles and half of the
   pairs for training, the other pairs held out; L2 and Pearson Δ on the 1,000
   genes most expressed in controls. 5 split seeds, on the paper's own copy of
@@ -86,11 +103,12 @@ perturbed gene. Facts about each dataset are in
 | Predictor | What it predicts | Training |
 |---|---|---|
 | `no_change` | the control mean | none |
-| `train_mean` | control + mean effect of all training perturbations | none |
-| `additive` | control + effect of gene A + effect of gene B | none |
-| `linear` | ridge regression on PCA gene and perturbation embeddings (port of Ahlmann-Eltze's R code) | seconds |
-| linear + scGPT gene / perturbation embedding | `linear` with pretrained scGPT embeddings in place of PCA | seconds |
-| GEARS | graph neural network, default settings, 20 epochs, separate environment ([models/gears](models/gears/README.md)) | 17 CPU h |
+| `train_mean` | control + mean effect of the training perturbations | none |
+| `additive` | control + effect of gene A + effect of gene B (0 for a gene without a training single) | none |
+| `additive_fallback` | as `additive`, with the `train_mean` effect for a gene without a training single (added after the results, not a published model) | none |
+| `linear` | ridge regression on PCA gene and perturbation embeddings (port of Ahlmann-Eltze's R code) | under 0.2 CPU s |
+| `linear_scgpt_gene` / `_pert` / `_both` | `linear` with pretrained scGPT embeddings for genes, perturbations or both | under 0.6 CPU s |
+| GEARS | graph neural network, default settings, 20 epochs, separate environment ([models/gears](models/gears/README.md)) | 17.0-17.6 CPU h |
 
 A scGPT fine-tuning runner is included ([models/scgpt](models/scgpt/README.md))
 but was not run: the estimate is 50-67 hours per seed on a laptop GPU.
@@ -101,17 +119,32 @@ but was not run: the estimate is 50-67 hours per seed on a laptop GPU.
   over all genes and over the 20 most DE genes.
 - *Top-20-DE MSE*: mean squared error on the 20 most DE genes.
 - *Systema Pearson Δ*: Pearson Δ measured from the average perturbed profile
-  instead of the control, so that predicting the average effect scores zero.
+  instead of the control, so that predicting the average effect scores no
+  better than predicting no change.
 - *Centroid accuracy* (Systema): whether the prediction is closer to its own
-  measured profile than to other perturbations'.
+  measured profile than to other test perturbations'.
 - *DE recovery*: overlap and average precision between the most-changed
-  predicted genes and the DE genes in held-out cells (FDR < 0.05).
+  predicted genes and the DE genes in held-out cells (FDR < 0.05). Random
+  ranking scores about 0.12, ranking by the true held-out change about 0.67
+  (overlap) and 0.78 (average precision).
 - *cell-eval* metrics (Arc Institute) on cell-level predictions.
 
 DE genes used for scoring come from held-out cells versus controls, the same
-for every model, and are never used for training. Intervals are 95% bootstrap
-intervals across split seeds. Comparisons across predictors use
-`all_common`: the perturbations on which every predictor has a defined score.
+for every model, and are never used for training.
+
+**Primary contrast and statistics.** One contrast is primary: `additive`
+minus GEARS, Pearson Δ, per fit-set subgroup. It was declared after the
+results were seen (it makes the per-subgroup comparison of the protocol's
+Q2 concrete); everything else is secondary or exploratory. Values are the
+unweighted mean of the three per-split means. Comparisons are paired per
+perturbation; we report the mean difference, a 95% interval from a bootstrap
+over test perturbations within split seeds, win counts and the three per-seed
+differences. These intervals describe the test perturbations of the three
+observed splits, not training variability (GEARS was trained once per split).
+Because perturbations share genes, a bootstrap over target genes is reported
+as a sensitivity analysis. Undefined values (a Pearson correlation of a zero
+predicted change) stay missing; `all_common`, the set where every predictor is
+defined, is a secondary summary that favours `additive`.
 
 **Compute.** Every run records fit and predict CPU time (user + system, all
 threads), peak memory, device, parameters, code commit and package versions.
@@ -119,58 +152,99 @@ All runs used an Apple arm64 laptop, CPU only.
 
 ## 3. Results
 
-### 3.1 The additive baseline is the most accurate and almost free
+All numbers come from clean reruns at commit `0f6599b`
+([docs/RESULTS.md](docs/RESULTS.md) lists the run directories).
+
+### 3.1 On pairs with a gene seen in training, additive beats GEARS
+
+![Pearson delta per fit-set subgroup](docs/figures/subgroups.png)
+
+*Pearson Δ by number of genes whose single perturbation is in the training
+set. Mean of 3 split seeds, 95% bootstrap intervals over perturbations.*
+
+Primary contrast, `additive` − GEARS, Pearson Δ:
+
+| Subgroup | n pairs | additive | GEARS | difference [95% CI] | per seed | additive better / GEARS better |
+|---|---:|---:|---:|---|---|---|
+| pair, both genes in training | 39 | 0.931 | 0.697 | +0.234 [+0.198, +0.277] | +0.314 / +0.251 / +0.136 | 39 / 0 |
+| pair, one gene in training | 147 | 0.695 | 0.602 | +0.094 [+0.054, +0.132] | +0.070 / +0.100 / +0.112 | 120 / 27 |
+| pair, no gene in training | 39 | n/d | 0.555 | – | – | – |
+| single gene, not in training | 78 | n/d | 0.472 | – | – | – |
+
+*n/d: not defined (`additive` predicts no change). Resampling target genes
+instead of perturbations widens the intervals to [+0.175, +0.329] and
+[+0.009, +0.173].*
+
+The advantage depends on the training set containing the singles. On all 303
+test perturbations:
+
+| Pearson Δ, all test perturbations | A | GEARS | A − GEARS [95% CI] |
+|---|---:|---:|---|
+| `additive`, undefined values scored as 0 | 0.458 | 0.574 | −0.115 [−0.158, −0.072] |
+| `additive_fallback` (mean effect for genes without a training single) | 0.706 | 0.574 | +0.132 [+0.118, +0.147] |
+| `additive`, only the 186 pairs where it is defined (`all_common`) | 0.747 | 0.620 | +0.127 [+0.092, +0.159] |
+
+On perturbations with no gene in training, `additive_fallback` is the
+training mean (or twice its effect for a pair), so there it says nothing
+beyond `train_mean`.
+
+### 3.2 What GEARS does better, and what it costs
 
 ![Pearson delta against CPU seconds per seed, log scale](docs/figures/accuracy_vs_compute.png)
 
-*Pearson Δ on `all_common` against fit + predict CPU time per seed (log
-scale). Mean of 3 split seeds; vertical bars are 95% bootstrap intervals,
-horizontal bars the range over seeds.*
+*Pearson Δ on all 303 test perturbations against fit + predict CPU time per
+seed (log scale). Plain `additive` is not shown (undefined on 117 of them).*
 
-| Predictor | Pearson Δ, `all_common` | Pearson Δ, pairs with both genes seen | Pearson Δ, unseen single genes | Top-20-DE MSE | CPU per seed |
-|---|---:|---:|---:|---:|---:|
-| `additive` | **0.746** | **0.916** | n/d | 0.154 | 0.04 s |
-| linear + scGPT perturbation embedding | 0.692 | 0.811 | 0.488 | 0.147 | 0.10-0.26 s |
-| `linear` | 0.631 | 0.732 | 0.482 | 0.201 | 0.22-0.28 s |
-| GEARS | 0.616 | 0.649 | 0.472 | **0.141** | 17.0-17.6 h |
-| `train_mean` | 0.602 | 0.590 | **0.549** | 0.227 | < 0.04 s |
-| linear + scGPT gene embedding | 0.589 | 0.618 | 0.507 | 0.231 | 0.09-0.36 s |
-| `no_change` | n/d | n/d | n/d | 0.306 | < 0.004 s |
+All test perturbations (303; 186 for `additive` on the Pearson and DE
+columns):
 
-*n/d: not defined (a constant prediction has no correlation; `additive` needs
-at least one gene seen as a single). scGPT rows exclude scGPT pretraining.*
+| Predictor | Pearson Δ | top-20-DE Pearson Δ | top-20-DE MSE | Systema Pearson Δ | centroid acc. | DE AP | CPU per seed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `additive` | 0.747 (186) | 0.769 (186) | 0.165 | 0.364 | 0.725 | 0.598 (186) | 0.003-0.039 s |
+| `additive_fallback` | 0.706 | 0.667 | 0.117 | 0.451 | 0.772 | 0.577 | 0.004-0.051 s |
+| GEARS | 0.574 | 0.630 | 0.141 | 0.264 | 0.685 | 0.466 | 17.0-17.6 h |
+| linear + scGPT pert. emb. | 0.620 | 0.619 | 0.156 | 0.353 | 0.720 | 0.537 | 0.13-0.38 s |
+| linear + scGPT both emb. | 0.581 | 0.661 | 0.208 | 0.191 | 0.581 | 0.464 | 0.14-0.30 s |
+| `linear` | 0.585 | 0.568 | 0.200 | 0.177 | 0.594 | 0.546 | 0.01-0.17 s |
+| linear + scGPT gene emb. | 0.568 | 0.570 | 0.229 | 0.051 | 0.529 | 0.496 | 0.15-0.60 s |
+| `train_mean` | 0.592 | 0.545 | 0.229 | −0.094 | 0.500 | 0.543 | 0.002 s |
+| `no_change` | n/d | n/d | 0.306 | −0.094 | 0.500 | n/d | 0.001 s |
 
-On gene pairs, `additive` beats every trained model. GEARS is roughly
-250,000 times more expensive than any baseline. Its one clear win is the
-lowest top-20-DE MSE (0.141 against 0.154 for `additive`), and it beats
-`linear` and `train_mean` on Systema Pearson Δ (0.264 against 0.185 and
-−0.083; `additive` 0.407).
+GEARS has the lowest top-20-DE MSE of every arm except the post hoc
+`additive_fallback`. Against the trained `linear` model and `train_mean` it
+is better on 4 of 7 metrics (top-20-DE MSE, top-20-DE Pearson Δ, Systema
+Pearson Δ, centroid accuracy; all paired intervals exclude 0) and worse on DE
+recovery; on Pearson Δ over all genes it is level with `linear` and slightly
+below `train_mean` (−0.019 [−0.036, −0.000]). The linear model with scGPT
+perturbation embeddings is better than GEARS on Pearson Δ, Systema Pearson Δ,
+centroid accuracy and DE recovery, level on top-20-DE Pearson Δ and worse on
+top-20-DE MSE. GEARS recovers fewer held-out DE genes than every baseline
+with a defined value.
 
-### 3.2 Nothing beats the mean on unseen single genes
+GEARS used 61,300-63,500 CPU seconds per split (whole runner process, the 3
+splits trained in parallel). `additive` needed 0.003-0.039 CPU s for fit and
+predict (CPU times this small are noisy), so GEARS used roughly 1.6 million
+times more; counting the 18 CPU s every baseline needs to prepare a split, the
+ratio is about 3,400.
 
-![Pearson delta per GEARS subgroup for five predictors](docs/figures/subgroups.png)
+### 3.3 Unseen single genes: the mean is hard to beat on Pearson Δ only
 
-*Pearson Δ per GEARS test subgroup.*
+For the 26 single genes per split that are not in training, no model beats
+`train_mean` on Pearson Δ over all genes (0.552; GEARS 0.472, difference
+−0.079 [−0.104, −0.053]). On other metrics it is beaten: GEARS is better on
+top-20-DE Pearson Δ (+0.072 [+0.016, +0.131]) and centroid accuracy (+0.041
+[+0.017, +0.068]). An audit of `linear` against the authors' R code found no
+bug behind its low unseen-single score: a few highly expressed targets (CKS1B,
+SET, NCL) are extrapolated with the wrong sign.
 
-For single genes never seen in training, `train_mean` (0.549) beats every
-model, including GEARS (0.472). This rests on 26 test genes per split. An
-audit of `linear` against the authors' R code found no bug: a few highly
-expressed unseen targets (CKS1B, SET, NCL) are extrapolated with the wrong
-sign. A stronger ridge penalty closes the gap; we keep the published one.
-
-### 3.3 Pretrained scGPT embeddings help only as perturbation features
+### 3.4 Pretrained scGPT embeddings help only as perturbation features
 
 Using scGPT gene embeddings inside the linear model, as in Ahlmann-Eltze et
-al., gives no gain (0.589 against 0.631 for `linear`). Using them to describe
-the perturbed gene gives the best trained model (0.692), still below
-`additive`.
-
-### 3.4 DE recovery follows the same order
-
-On `all_common`, DE overlap and average precision are 0.567 and 0.600 for
-`additive`, 0.540 and 0.561 for `linear`, 0.530 and 0.555 for `train_mean`,
-and 0.480 and 0.486 for GEARS. GEARS recovers fewer of the measured DE genes
-than every baseline, in every subgroup.
+al., gives no gain (Pearson Δ 0.568 against 0.585 for `linear`). Using them to
+describe the perturbed gene gives the best non-additive model on pairs with
+both genes in training (0.829, `additive` 0.931). With embeddings on both
+sides the top-20-DE Pearson Δ is the highest of the non-additive models, but
+DE recovery is level with or below GEARS.
 
 ### 3.5 Published baselines reproduce exactly
 
@@ -180,31 +254,40 @@ than every baseline, in every subgroup.
 over 5 split seeds. GEARS and scGPT are published values, not rerun.*
 
 On the paper's data copy and splits, `additive` scores L2 2.795 and Pearson Δ
-0.892, and `no_change` L2 5.828, equal to the published values. Per
-perturbation, both agree with the paper's Source Data on all 310 (seed, pair)
-values to within 8 × 10⁻⁶. The scPerturb copy of the same experiment gives
-7-8% lower L2 (more control cells, different top-1,000 genes). For reference,
-the paper reports GEARS at L2 4.114 / Pearson Δ 0.647 and scGPT at
-4.726 / 0.541.
+0.892, and `no_change` L2 5.828, equal to the published values (rerun at
+`0f6599b`). Per perturbation, both agree with the paper's Source Data on all
+310 (seed, pair) values to within 8 × 10⁻⁶. The scPerturb copy of the same
+experiment gives 7-8% lower L2 (more control cells, different top-1,000
+genes). For reference, the paper reports GEARS at L2 4.114 / Pearson Δ 0.647
+and scGPT at 4.726 / 0.541.
 
-### 3.6 Follow-up: knockdown profiles do not help prioritise GWAS genes
+### 3.6 Follow-up: knockdown profiles and GWAS genes (no-go, inconclusive)
 
 If predicted profiles are to help genetics, the measured profiles they imitate
-must help first. In a pre-registered test, we described each gene by its
-measured knockdown profile in the Replogle 2022 K562 genome-wide screen and
-asked whether this improves the ranking of fine-mapped causal genes at
-blood-trait GWAS loci over simple gene covariates. It did not (pooled
+must help first. We described each gene by its measured knockdown profile in
+the Replogle 2022 K562 genome-wide screen (PCA, 50 components), fitted a ridge
+model to gene-level MAGMA z, and asked whether this ranks fine-mapped causal
+genes at blood-trait GWAS loci better than gene covariates. The go/no-go rule
+was committed in git (5de2642, 2026-12-11) before any score was computed. The
+profiles did not change locus rankings relative to covariates (pooled
 erythroid and megakaryocyte loci: ΔAUPRC −0.0003, 95% CI [−0.0112, 0.0011]),
-so the go/no-go rule stopped the study before predicted profiles were tested.
+so predicted profiles were not tested. A positive control added afterwards
+shows the test's limit: ranking genes by the raw MAGMA z roughly doubles the
+AUPRC there (0.164 against 0.082 for covariates, chance 0.085), but its
+interval also includes 0 (+0.083 [−0.011, 0.197]). The test could not detect
+even that signal, so the result is inconclusive for the broader question.
 Details: [docs/PHASE2_NOTE.md](docs/PHASE2_NOTE.md).
 
 ## 4. Discussion
 
-On Norman 2019, the expensive model buys one thing: slightly lower error on
-the most changed genes. Everything else is matched or beaten by baselines
-that need no training. For a team deciding what to run, a simple baseline
-should be the first comparison, and compute cost should be reported next to
-accuracy.
+On Norman 2019, the additive baseline is more accurate than GEARS whenever at
+least one gene of a pair has a single perturbation in the training data, at
+almost no cost. Where it has nothing to add, the mean training effect is as
+good as any model on Pearson Δ, and GEARS is better on some other metrics.
+GEARS' clearest advantage over the trained linear models and the mean is a
+lower error on the most changed genes. For a team deciding what to run, a
+simple baseline should be the first comparison, and compute cost should be
+reported next to accuracy.
 
 **Limitations.**
 
@@ -214,15 +297,21 @@ accuracy.
   embeddings; the fine-tuning runner is ready but was not run (no GPU). So the
   question "what does a foundation model buy per GPU hour" is answered here
   only for GEARS and for embedding-based linear models.
-- **Small subgroups.** 3 split seeds; 26 unseen single genes per split; 4-12
-  pairs with no seen gene per split, so those intervals are wide.
-- **Different training sets.** Baselines fit on train + validation; GEARS fits
-  on train and uses validation to pick its epoch, as in its own code. GEARS
-  ran with default settings; on seed 1 it kept its epoch-1 model.
+- **Small subgroups and one training run.** 3 split seeds; 26 unseen single
+  genes and 9-15 pairs with both genes in training per split; GEARS was
+  trained once per split. Intervals cover the choice of test perturbations
+  within these splits, not training variability; resampling genes instead of
+  perturbations widens them, and some secondary differences (for example
+  `additive`'s higher top-20-DE MSE than GEARS) are no longer significant.
+- **Post hoc choices.** The fit-set subgroups, `additive_fallback`, the
+  gene-level bootstrap and the primary contrast were defined after the results
+  were seen. GEARS ran with default settings on a laptop CPU; its learning
+  rate halves every epoch, and on seed 1 its selection rule kept the epoch-1
+  model.
 - **Data differences.** GEARS' own copy of Norman has 91,205 cells after a
   different QC; our split matches GEARS' but per-perturbation profiles differ.
 - **Compute is CPU time on one laptop.** GPU hours for external models are
-  self-reported.
+  self-reported; baseline CPU times below 0.1 s are noisy.
 
 More caveats, including metric edge cases and how peak memory is measured,
 are in [docs/RESULTS.md](docs/RESULTS.md).
@@ -239,16 +328,21 @@ Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 make install                                   # uv sync --extra dev --extra eval
 uv run scfmbench download norman2019           # ~700 MB into ./data/raw
 uv run scfmbench run --config configs/norman2019-baselines.yaml
-uv run scfmbench report results/
+uv run scfmbench report results/norman2019/<run id> --by fit_seen
 ```
 
-The baseline run takes about 8 minutes and 6.5 GB of memory on a laptop. Each
+The baseline run takes about 7 minutes and 13 GB of memory on a laptop. Each
 run writes one JSON result and one per-perturbation parquet file per seed
 under `results/<dataset>/<run id>/<predictor>/`; runs never overwrite each
-other. `configs/synthetic-smoke.yaml` runs in seconds on synthetic data.
-The commands and run directories behind every number above are listed in
-[docs/RESULTS.md](docs/RESULTS.md); `make figures` regenerates the figures
-and [docs/figures/figure_data.csv](docs/figures/figure_data.csv) holds every
+other, and `report` refuses to mix fit sets or split types unless
+`--allow-mixed` is given. `scripts/run_v020.sh` reruns every v0.2.0 result
+from a clean tree (GEARS predictions and scGPT embeddings must exist first).
+`configs/synthetic-smoke.yaml` runs in seconds on synthetic data. The run
+directories behind every number are listed in
+[docs/figures/runs.json](docs/figures/runs.json); `make results-tarball`
+packages them (result JSONs and per-perturbation tables), and `make figures
+RESULTS_ROOT=<extracted folder>/results` redraws the figures from it.
+[docs/figures/figure_data.csv](docs/figures/figure_data.csv) holds every
 plotted value.
 
 **Adding a model.** Deep models run in their own environments and exchange
@@ -278,11 +372,12 @@ branch coverage of at least 80%. Tests that need network access are marked
 | `src/sc_fm_bench/genetics/` | follow-up study on GWAS gene prioritisation |
 | `models/gears`, `models/scgpt` | external model runners, each with its own environment |
 | `configs/` | run configurations |
+| `scripts/run_v020.sh` | reruns every v0.2.0 result from a clean tree |
 | `docs/METHODS.md` | definitions and formulas |
 | `docs/RESULTS.md` | all numbers, run directories, compute, caveats |
 | `docs/DATASETS.md` | dataset facts and label harmonisation |
-| `PROTOCOL.md`, `docs/PROTOCOL_phase2.md` | pre-registered protocols |
-| `docs/PHASE2_NOTE.md` | negative result of the genetics follow-up |
+| `PROTOCOL.md`, `docs/PROTOCOL_phase2.md` | analysis protocols with dated change logs |
+| `docs/PHASE2_NOTE.md` | the genetics follow-up (no-go, partly inconclusive) |
 
 An earlier multi-task scaffold (cell annotation and integration) is kept in
 the git tag `v0-multitask-wip`.
@@ -312,6 +407,21 @@ the git tag `v0-multitask-wip`.
 
 ## Licence
 
-Code: MIT. scPerturb data are CC BY 4.0; cite the original studies when
-using them. The UK Biobank fine-mapping release used in the follow-up states
-no licence and is not redistributed here.
+- **Code** in this repository: MIT.
+- **Norman 2019, scPerturb copy** (Zenodo 13350497): CC BY 4.0; cite the
+  original study.
+- **Norman 2019, scFoundation copy** used for the Ahlmann-Eltze reproduction
+  (figshare article 24049200, file 44477939): the record states no licence.
+  It is downloaded by the user and not redistributed; the results tarball
+  contains only metrics computed from it.
+- **GEARS** (`cell-gears` 0.1.2, run in its own environment): MIT (licence
+  file in the PyPI distribution, copyright Roohani, Huang and Leskovec). Not
+  redistributed.
+- **scGPT** code (`scgpt` 0.2.4): MIT (licence file in the PyPI
+  distribution). The pretrained `scGPT_human` weights are distributed through
+  a Google Drive folder without a separate licence statement that we could
+  find; they are not redistributed here. Only gene embeddings derived from
+  them are used, locally.
+- **Phase-2 inputs**: Replogle 2022 and the Perturbscape MAGMA outputs are
+  CC BY 4.0; the UK Biobank fine-mapping release states no licence and is not
+  redistributed.

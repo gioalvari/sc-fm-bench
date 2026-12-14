@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use sc-fm-bench, please cite this software."
-title: "sc-fm-bench: a reproducible audit of single-cell foundation models for perturbation prediction"
+title: "sc-fm-bench: a reproducible audit of perturbation-effect prediction against simple baselines"
 version: 0.2.0
 date-released: 2026-12-13
 authors:

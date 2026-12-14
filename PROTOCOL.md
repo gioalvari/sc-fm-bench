@@ -1,13 +1,20 @@
-# Pre-registration protocol
+# Analysis protocol
 
 Working title: *What do single-cell foundation models buy you per GPU-hour? A
 reproducible audit of perturbation prediction.*
 
-## Rules that do not change after results are seen
+This is an analysis protocol, not a pre-registration. Its phase-1 questions
+were drafted before the first runs but were never frozen, and several
+analysis choices were added or changed after results had been seen. Every
+such change is listed with its commit in the change log at the end, and the
+analyses it affects are labelled post hoc or exploratory in the results.
+
+## Rules
 
 - Questions, datasets, splits, gene selection, metrics and baselines are fixed
   in this document and in the committed YAML configs before any foundation
-  model is scored on a test split.
+  model is scored on a test split (no foundation model has been fine-tuned or
+  scored yet).
 - A change after test results are seen requires a new experiment identifier
   and is reported as a deviation, together with the original result.
 - Negative, inconclusive, failed and non-reproducing results are reported.
@@ -15,10 +22,9 @@ reproducible audit of perturbation prediction.*
 - Exploratory analyses are labelled exploratory and are not used as evidence
   for the questions below.
 
-## Research questions (Draft, phase 1)
+## Research questions (phase 1)
 
-Status: draft. These questions are not yet frozen; the rules above apply from
-the moment they are.
+Status: drafted before the first runs, not frozen; see the change log.
 
 - **Q1 Reproducibility.** Using released weights and the authors' published
   fine-tuning recipe, do we recover the perturbation-prediction numbers
@@ -29,7 +35,18 @@ the moment they are.
   (fine-tuning + inference), parameter count and fine-tuning budget, compared
   with the no-change, train-mean, additive and linear baselines, whose compute
   is measured on CPU? The primary comparison is each model against the best
-  baseline per GEARS subgroup.
+  baseline per subgroup.
+
+**Primary contrast (declared 2026-12-13, after the results were seen).** One
+contrast is primary: `additive` minus GEARS, Pearson Δ on all genes, per
+fit-set subgroup (`combo_fit_seen1`, `combo_fit_seen2`; `additive` is
+undefined on `combo_fit_seen0` and `single_fit_seen0`), reported as the paired
+mean difference with its 95% interval, win counts and the three per-seed
+differences, next to the null references of Q3 (random ranking, oracle
+ceiling). It makes Q2's per-subgroup comparison concrete for the one deep
+model that was run. Every other comparison, metric and subgroup (including
+`all_common`, GEARS' own subgroup labels and `combo_fit_seen0` with 12-14
+pairs per split) is secondary or exploratory.
 - **Q3 DEG calibration.** Do a model's predictions recover the genes that
   are differentially expressed in held-out cells, and, for models that
   generate cells, is the number of DE genes they imply calibrated to the
@@ -117,9 +134,11 @@ gene counts as seen when its single perturbation is in train *or* val
 (`gears/data_utils.py` L157-164 at GEARS commit f374e43: subgroups come from
 the first split, before val is carved out). With `fit_on: train` some seen
 genes therefore have no training single (Norman, seeds 1-3: 15 of 54
-`combo_seen2` and 14 of 146 `combo_seen1` test pairs); the subgroup labels
-are kept as GEARS defines them, and `fit_seen_counts` reports the counts
-against the fit set.
+`combo_seen2` and 14 of 146 `combo_seen1` test pairs). Each per-perturbation
+result stores `fit_seen`, the number of target genes with a single in the fit
+set, and the primary subgroups are these fit-set groups (`report --by
+fit_seen`: `combo_fit_seen0/1/2`, `single_fit_seen0`). GEARS' labels are kept
+as a secondary grouping for comparison with the literature.
 
 ## Gene selection
 
@@ -133,7 +152,9 @@ genes present in the data. The same genes are used by every model.
 including control), `additive` (control + sum of single-gene deltas) and
 `linear` (bilinear ridge model with PCA gene/perturbation embeddings), ported
 from Ahlmann-Eltze, Huber & Anders (Nat Methods 2025); deviations are listed
-in the predictor docstrings.
+in the predictor docstrings. `additive_fallback` (added 2026-12-13, post hoc)
+uses the `train_mean` change for a gene without a training single, so that an
+additive prediction is defined on every test perturbation.
 
 **Linear baseline audit.** On Norman, `linear` scores below `train_mean` on
 unseen singles. An audit against the authors' R code found no porting bug
@@ -188,25 +209,39 @@ not leak test information into any model.
 
 ## Uncertainty
 
-Every comparison uses at least three run seeds. Reports give the per-seed
-values, their mean and a 95% percentile bootstrap interval that resamples
-seeds (not cells or perturbations). Undefined metrics (for example Pearson
-correlation of a constant `no_change` prediction) stay missing and are shown
-as such; subgroup means are over defined values only and the number of
-defined values is stored (`n_defined`) and shown as `(k/n)` in reports.
+Every comparison uses at least three run seeds. The reported value is the
+unweighted mean of the per-seed means. Intervals are 95% percentile intervals
+from a bootstrap over test perturbations, resampled within each split seed
+(10,000 resamples); they describe the test perturbations of the observed
+splits, not training variability (GEARS was trained once per split) or other
+splits. Model comparisons are paired per perturbation (A − B, same
+bootstrap) with win counts and the three per-seed differences. Because
+perturbations share target genes, a bootstrap that resamples target genes is
+reported as a sensitivity analysis for the main comparisons. The min-max range
+of the per-seed means is available as `--interval seed_range`; with three
+seeds a bootstrap over seeds is about that range, not a 95% interval.
+Undefined metrics (for example Pearson correlation of a constant `no_change`
+prediction) stay missing and are shown as such; subgroup means are over
+defined values only and the number of defined values is stored (`n_defined`)
+and shown as `(k/n)` in reports. Subgroups with fewer than 15 perturbations
+per split are described, not tested.
 
 Because skipping undefined values can make predictors average over different
-perturbations, reports add an `all_common` row: per dataset, split seed and
-metric, the mean over the perturbations where *every* predictor with at least
-one defined value is defined. A predictor with no defined value at all (e.g.
-Pearson delta of `no_change`) is shown as missing there and does not shrink
-the common set. Comparisons between predictors use `all_common`.
+perturbations, reports add an `all_common` row (secondary): per dataset, split
+type, fit set, split seed and metric, the mean over the perturbations where
+*every* predictor with at least one defined value is defined. A predictor with
+no defined value at all (e.g. Pearson delta of `no_change`) is shown as
+missing there and does not shrink the common set. With `additive` loaded,
+this is the set where `additive` is defined, which favours it; its size also
+differs by metric. Primary comparisons are per subgroup.
 
 Each `run` or `evaluate` call writes to a new directory
 `results/<dataset>/<run id>/<predictor>/`, with run id
 `<UTC timestamp>_<config hash>`; files are never overwritten. When several
-runs of the same (dataset, predictor, seed, split seed) are present, reports
-use the newest one.
+runs of the same configuration, predictor, seed and split seed are present,
+reports use the newest one. Reports refuse results that mix split types or
+fit sets, or contain one predictor from several configurations, unless
+`--allow-mixed` is given (then each setting gets its own table).
 
 ## Compute reporting (mandatory)
 
@@ -219,11 +254,31 @@ a model without GPU-hours is excluded from Q2 and reported as such.
 ## Roadmap
 
 - Phase 1: this protocol (perturbation prediction).
-- Phase 2: genetics-oriented evaluation (in design). It will get its own
-  pre-registered questions before any analysis.
+- Phase 2: genetics-oriented evaluation, closed with a no-go
+  ([docs/PROTOCOL_phase2.md](docs/PROTOCOL_phase2.md)).
 
 ## Reporting
 
 For every dataset x model, report completed and failed runs, resource
 limits, deviations from published recipes and from this protocol, dataset
 versions, gene counts and split composition.
+
+## Change log
+
+Dated changes to the analysis after work on phase 1 started (2026-12-09).
+"Kept runs" are the run directories under `results/`; earlier runs from
+uncommitted trees were not kept, so no change can be shown to precede every
+result.
+
+| Date | Commit | Change | Relative to results |
+|---|---|---|---|
+| 2026-12-09 | 5d4f602 | Systema Pearson Δ and centroid accuracy added | before the first kept run (`20261209T165205Z`) |
+| 2026-12-09 | a018cb4 | `all_common` row added; GEARS split matched exactly; split varies with the seed | before the first kept run |
+| 2026-12-09 | 8867d15 | DE recovery at matched size (`de_overlap_at_k`, `de_average_precision`) becomes the primary DE metric; predicted-cell DE counts flagged `n/c` for mean-only models | **after** the first kept run `20261209T165205Z` |
+| 2026-12-11 | 0c839c8 | Headline baselines fit on GEARS train only (`fit_on: train`); train + val kept as a sensitivity analysis | after the GEARS and baseline results with train + val |
+| 2026-12-11 | 517c663 | Intervals: perturbation-level bootstrap within split seeds replaces the bootstrap over 3 seeds; paired `compare` | after results |
+| 2026-12-13 | f49d50a | Reports keep split types and fit sets apart (results record `fit_on`) | after results; fixes mixed reports, numbers of the cited runs unchanged |
+| 2026-12-13 | 4064fe1 | `additive_fallback` predictor | post hoc |
+| 2026-12-13 | 01b20fa | `fit_seen` per perturbation; fit-set subgroups become the primary grouping | post hoc |
+| 2026-12-13 | 20dbb55 | Per-seed differences and gene-level bootstrap in `compare` | post hoc |
+| 2026-12-13 | this document | Primary contrast declared (additive − GEARS, Pearson Δ, per fit-set subgroup) | post hoc |

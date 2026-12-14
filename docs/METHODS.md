@@ -13,7 +13,9 @@ Notation used throughout:
 - $\bar c \in \mathbb{R}^G$: mean profile of the control cells.
 - $\delta_p = y_p - \bar c$: true effect of $p$; $\hat\delta_p = \hat y_p - \bar c$:
   predicted effect.
-- $\mathcal T$: set of training perturbations.
+- $\mathcal T$: set of training perturbations: the fit set, GEARS train
+  only in the headline runs (`fit_on: train`), train + validation in the
+  sensitivity runs (`fit_on: train_val`).
 
 ## 1. Data
 
@@ -50,6 +52,18 @@ without replacement. Then:
   - `unseen_single`: singles not in $T$;
 - **validation**: carved out of train with the same procedure.
 
+GEARS assigns the subgroups *before* carving out validation, so a gene counts
+as seen when its single is in train **or** validation. Models fitted on train
+only see fewer of them. Every per-perturbation result therefore also stores
+`fit_seen`, the number of target genes whose single perturbation is in the
+fit set $\mathcal T$, and reports can group by it (`report --by fit_seen`):
+`combo_fit_seen0/1/2` and `single_fit_seen0`. With `fit_on: train`, Norman
+seeds 1-3 have 39 / 147 / 39 / 78 test perturbations in these groups against
+25 / 146 / 54 / 78 in GEARS' `combo_seen0/1/2` / `unseen_single` (15 of the
+54 `combo_seen2` pairs have a gene whose single is only in validation). The
+fit-set groups are the primary ones; GEARS' labels are kept for comparison
+with the literature.
+
 `tasks/split_gears.py` is a port of `DataSplitter.get_simulation_split` and
 matches GEARS' own split for seeds 1-5 once GEARS' exclusion of genes without a
 Gene Ontology annotation is reproduced (`split.gears_compat: true`). Each
@@ -61,7 +75,8 @@ benchmark seed uses a different split.
 |---|---|
 | `no_change` | $\hat y_p = \bar c$ |
 | `train_mean` | $\hat y_p = \frac{1}{\lvert\mathcal T\rvert + 1}\left(\bar c + \sum_{q \in \mathcal T} y_q\right)$ (control counted as a training condition, as in the R reference) |
-| `additive` | $\hat y_{A+B} = \bar c + \delta_A + \delta_B$; undefined when a constituent single is not in training |
+| `additive` | $\hat y_{A+B} = \bar c + \delta_A + \delta_B$ over training singles; a gene without a training single adds 0, so a perturbation with no such gene is predicted as $\bar c$ and its Pearson $\Delta$ is undefined |
+| `additive_fallback` | as `additive`, but a gene without a training single adds the `train_mean` change $\bar\delta = \hat y^{\text{mean}} - \bar c$; an unseen single equals `train_mean`. Not a published model; added (2026-12-13) so that an additive prediction exists for every test perturbation |
 | `linear` | bilinear ridge model, below |
 
 ### Linear model (Ahlmann-Eltze, Huber & Anders, Nat Methods 2025)
@@ -205,12 +220,19 @@ with exponent $2 + \gamma$, $\gamma = 2$, and direction weight $\lambda = 0.1$.
 ### Training and prediction
 
 Adam, learning rate $10^{-3}$, weight decay $5 \cdot 10^{-4}$, batch size 32,
-20 epochs, learning rate halved every epoch ($\eta_e = 10^{-3} \cdot 0.5^e$). The
-kept model is the epoch with the lowest validation MSE on the top-20 DE genes.
-GEARS is fitted on train only (the baselines use train + validation). A
-prediction for $S$ averages $f_\theta$ over sampled control cells, so GEARS is
-treated as a mean-only model (`cell_level_model: false`) and scored on its raw
-predicted means.
+20 epochs, learning rate halved after every epoch
+(`StepLR(step_size=1, gamma=0.5)`: $\eta_e = 10^{-3} \cdot 0.5^{e-1}$ in epoch
+$e$). By epoch 8 the rate is below $10^{-5}$, so later epochs change the
+weights very little and training effectively stops around epoch 8. The kept
+model is the epoch with the lowest validation MSE on the top-20 DE genes
+(seeds 1-3: epochs 1, 10 and 7). GEARS is fitted on train only; the headline
+baselines are too (`fit_on: train`). A prediction for $S$ averages $f_\theta$
+over sampled control cells, so GEARS is treated as a mean-only model
+(`cell_level_model: false`) and scored on its raw predicted means: negative
+predicted means are not clipped (30.7% of the entries on seed 1, 2.7-3.0% on
+seeds 2-3). Clipping happens only in the synthetic cells used by cell-eval.
+Each seed was trained once, with random, numpy and torch seeded with the
+split seed; the 3 seeds trained in parallel on the same laptop.
 
 ## 5. Metrics
 
@@ -240,8 +262,16 @@ $$
 r^{\text{sys}}_p = \operatorname{corr}_g\left(\hat y_{pg} - r_g,\; y_{pg} - r_g\right).
 $$
 
+`train_mean` and `no_change` get identical values here. Because `train_mean`
+averages the control profile with the training profiles,
+$\hat y^{\text{mean}} - r = (\bar c - r) / (|\mathcal T| + 1)$, a positive
+multiple of the `no_change` term $\bar c - r$, and a correlation ignores the
+scale.
+
 **Centroid accuracy** (Systema), with Euclidean distance $d$ over the $n$ test
-perturbations; 0.5 is chance:
+perturbations of a split; 0.5 is chance. The decoys $q$ are all other test
+perturbations, from every subgroup, so a subgroup's value also depends on how
+far its perturbations lie from those of the other subgroups:
 
 $$
 \mathrm{CA}_p = \frac{\#\{q \neq p : d(\hat y_p, y_q) > d(\hat y_p, y_p)\}}{n - 1}.
@@ -268,9 +298,29 @@ $$
 For these models the number of predicted DE genes reported by cell-eval is not
 comparable and is shown as `n/c`.
 
-**Uncertainty.** Each metric is averaged per subgroup, then summarised as the
-mean over seeds with a 95% bootstrap interval. With three seeds the interval is
-indicative only.
+**Summaries.** Each metric is averaged over the defined perturbations of a
+subgroup within each split seed; the reported value is the unweighted mean of
+the 3 per-seed means (subgroups of different size per seed count equally).
+`all` averages each predictor over its own defined perturbations. `all_common`
+(secondary) averages, per split seed and metric, over the perturbations where
+every predictor with at least one defined value is defined. On the headline
+runs that is where `additive` is defined (pairs with at least one gene with a
+training single), so `all_common` favours `additive`, and its size differs by
+metric: 186 (perturbation, seed) pairs for Pearson Δ and DE recovery, all 303
+for MSE, Systema Pearson Δ and centroid accuracy.
+
+**Uncertainty.** Intervals are 95% percentile intervals from a bootstrap over
+perturbations, resampled within each split seed (10,000 resamples), of the
+mean of per-seed means. The population they describe is the test
+perturbations of the three observed splits; they do not include training
+variability (one GEARS run per split) or the choice of split beyond these
+three. Paired comparisons (`compare`) bootstrap the per-perturbation
+difference A − B the same way and also report win counts and the three
+per-seed differences. Perturbations share target genes (a pair shares each
+gene with singles and other pairs), so they are not independent units; as a
+sensitivity analysis, `compare --gene-bootstrap` resamples target genes
+instead, a pair entering with the product of its two genes' multiplicities.
+`report --interval seed_range` gives the min-max of the per-seed means.
 
 ## 6. Second protocol: Ahlmann-Eltze double perturbations
 

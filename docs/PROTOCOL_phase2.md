@@ -1,11 +1,15 @@
-# Phase 2 pre-registration protocol (DRAFT)
+# Phase 2 protocol
 
-Status: **DRAFT pre-registration**, 2026-12-11. Weeks 0-1 only (data assembly
-and checkpoint 0). Nothing in this document has been informed by any score of
-a measured or predicted arm against genetic truth; no model has been fitted.
-Once signed off, the general rules of [`PROTOCOL.md`](../PROTOCOL.md) apply.
-Changing something after that is a deviation and is reported with the
-original result.
+Status: **Closed (no-go)**, 2026-12-11; post hoc additions dated 2026-12-13.
+
+History. The sections up to "Go/no-go 1" were written on 2026-12-11 during
+weeks 0-1 (data assembly and checkpoint 0, commit 3f53a61), before any arm
+was scored against genetic truth. The go/no-go rule was committed in git at
+5de2642 (2026-12-11), before any score was computed; the first scores were
+committed at 836f570. The document was not registered with an external
+registry, so its timing rests on the git history only. The general rules of
+[`PROTOCOL.md`](../PROTOCOL.md) apply; changes after scoring are reported as
+deviations or labelled post hoc.
 
 ## Question
 
@@ -157,7 +161,7 @@ sentinel ±500 kb locus.
 **Excluded:** any K562-derived truth (for example ENCODE-rE2G), because it
 would be circular.
 
-## Traits and pre-registered ordering
+## Traits and expected ordering (fixed before scoring)
 
 | Group | MAGMA (`UKB_460K.*`) | Fine-mapping code |
 |---|---|---|
@@ -168,7 +172,7 @@ would be circular.
 Bilirubin is not used as a non-blood control, because red-cell turnover
 drives it.
 
-**Pre-registered ordering of the effect:** erythroid/megakaryocyte >
+**Ordering of the effect, fixed before scoring:** erythroid/megakaryocyte >
 lymphoid/myeloid > non-blood.
 
 **Correlated-trait clusters used for deduplication:**
@@ -476,7 +480,31 @@ Its pooled fine-mapping gains are positive but have CIs including 0. Because
 B also helps the non-blood traits LDL and GGT, part of it is probably generic
 gene-level information (co-expression, expression breadth) rather than
 perturbation biology. Following up on this would be a new, separately
-pre-registered question; it does not rescue go/no-go 1, which is about arm C.
+question written down before it is scored; it does not rescue go/no-go 1,
+which is about arm C.
+
+### Post hoc: chance level and positive control (added 2026-12-13)
+
+Added after the go/no-go outcome, at a reviewer's request; exploratory, not
+part of the rule (`results.json`, key `post_hoc_exploratory`; code at
+70c53cc). Same genes, units and chromosome resamples as the pooled table
+above. *Chance* is the AUPRC of a random ranking (share of positive genes).
+The positive-control arm `MAGMA_z` ranks genes by their raw MAGMA z, the
+quantity arms A0-C are fitted to predict; it asks whether this test can
+detect a signal that is known to be there.
+
+| Group (units / genes / positives) | Chance | AUPRC A0 | AUPRC MAGMA_z | ΔAUPRC MAGMA_z − A0 [95% CI] | Δlog MH-OR [95% CI] |
+|---|---|---|---|---|---|
+| erythroid/megakaryocyte (39 / 457 / 39) | 0.085 | 0.082 | 0.164 | +0.083 [−0.011, 0.197] | +1.03 [−0.16, 2.22] |
+| lymphoid/myeloid (28 / 316 / 29) | 0.092 | 0.098 | 0.363 | +0.266 [+0.165, 0.358] | +1.82 [+0.85, 3.68] |
+| non-blood (19 / 220 / 19) | 0.086 | 0.085 | 0.213 | +0.128 [+0.004, 0.439] | +1.11 [−0.62, 2.85] |
+
+A0 ranks causal genes at about chance level in every group. **Power:** on
+the decisive erythroid/megakaryocyte group, even the raw MAGMA z, which
+roughly doubles the AUPRC, has a ΔAUPRC interval that includes 0. With 39
+units and 39 positive genes, the pooled test cannot reliably detect a gain of
+that size, so condition 1 could only have passed for an effect larger than
+the one carried by the GWAS signal itself.
 
 ### Compute
 
@@ -487,9 +515,19 @@ pre-registered question; it does not rescue go/no-go 1, which is about arm C.
 | Peak RSS | 2,865 MiB (about 3.0 GB) |
 | Machine | Apple-silicon laptop, CPU only |
 
+The rerun with the post hoc block (70c53cc, 2026-12-13) took 156.0 s CPU,
+154.5 s wall and 2,868 MiB; every value of the original run (z metrics,
+contrasts, pooled fine-mapping, noise ceiling, verdict) is identical.
+
 ## Status: closed (no-go)
 
 Closed 2026-12-11. Go/no-go 1 failed (conditions 1 and 2), so phase 2 stops
 at the measured upper bound. Predicted arms D and E were not built or scored.
-Arm B is not pursued; it stays exploratory. The write-up is
-[`PHASE2_NOTE.md`](PHASE2_NOTE.md).
+Arm B is not pursued; it stays exploratory.
+
+Conclusion. Target-side PCA-50 K562 GWPS profiles, fitted with ridge to
+MAGMA z, did not change locus rankings relative to covariates. On the
+decisive group the test could not detect even the raw-MAGMA signal (the
+positive-control CI includes 0), so the result is inconclusive for the
+broader question of whether knockdown profiles help prioritise GWAS genes.
+The write-up is [`PHASE2_NOTE.md`](PHASE2_NOTE.md).

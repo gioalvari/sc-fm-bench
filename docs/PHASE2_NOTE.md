@@ -1,4 +1,4 @@
-# Do measured knockdown profiles help prioritise GWAS genes? A pre-registered negative result
+# Do measured knockdown profiles help prioritise GWAS genes? A negative, partly inconclusive result
 
 Phase 2 of sc-fm-bench. Status: closed, no-go. The full protocol, every
 deviation and all tables are in [`PROTOCOL_phase2.md`](PROTOCOL_phase2.md).
@@ -16,8 +16,10 @@ whether the resulting scores rank causal genes higher.
 A predicted profile can only be as useful as the measured one it imitates.
 We therefore tested the measured K562 genome-wide Perturb-seq profiles
 (Replogle et al. 2022, GWPS) first, as the upper bound. Predicted arms were
-worth building only if the measured arm passed a pre-registered go/no-go
-rule. It did not.
+worth building only if the measured arm passed a go/no-go rule committed in
+git before any score was computed (5de2642, 2026-12-11; first scores at
+836f570). It did not. A positive control added afterwards shows that the
+decisive test had little power (see "Post hoc").
 
 ## Relation to Perturbscape
 
@@ -49,7 +51,7 @@ Perturbscape. We used its released MAGMA gene-level results (Zenodo
   units for erythroid/megakaryocyte, 28 for lymphoid/myeloid and 19 for
   non-blood.
 
-## Design and the pre-registered rule
+## Design and the go/no-go rule
 
 - **Arms:**
   - **A0:** covariates only (log control expression, essential flag,
@@ -64,8 +66,8 @@ Perturbscape. We used its released MAGMA gene-level results (Zenodo
   held-out group are scored.
 - **Uncertainty:** a chromosome block bootstrap with 2,000 resamples.
 
-The go/no-go rule was signed off on 2026-12-11, before any score was
-computed. C had to beat A0 on all three conditions:
+The go/no-go rule was committed on 2026-12-11 (5de2642), before any score
+was computed; it was not registered outside this repository. C had to beat A0 on all three conditions:
 
 1. on the pooled erythroid/megakaryocyte loci (39 units): AUPRC and
    top-decile CMH enrichment, with the 95% CI of C − A0 excluding 0;
@@ -123,6 +125,24 @@ GWPS screens, restricted to the 1,707 universe genes targeted in both.
 The two screens agree moderately on what C encodes. Noise in the profiles
 alone does not explain the missing genetic signal.
 
+## Post hoc: chance level and a positive control
+
+Added on 2026-12-13, after the verdict; exploratory and not part of the rule.
+The positive-control arm ranks genes by their raw MAGMA z, the quantity the
+arms are fitted to predict. Same genes, units and resamples as above:
+
+| Group (units / genes / positives) | Chance AUPRC | A0 | raw MAGMA z | ΔAUPRC MAGMA z − A0 [95% CI] |
+|---|---|---|---|---|
+| Erythroid/megakaryocyte (39 / 457 / 39) | 0.085 | 0.082 | 0.164 | +0.083 [−0.011, 0.197] |
+| Lymphoid/myeloid (28 / 316 / 29) | 0.092 | 0.098 | 0.363 | +0.266 [+0.165, 0.358] |
+| Non-blood (19 / 220 / 19) | 0.086 | 0.085 | 0.213 | +0.128 [+0.004, 0.439] |
+
+The covariates alone (A0) rank causal genes at about chance level. On the
+decisive erythroid/megakaryocyte group even the raw MAGMA z, which doubles the
+AUPRC, has an interval that includes 0: with 39 units the test cannot reliably
+detect a gain of that size. A failure of condition 1 is therefore weak
+evidence against a small effect of arm C.
+
 ## Exploratory: arm B
 
 Arm B describes a gene by how it responds as a readout across perturbations.
@@ -153,10 +173,19 @@ We do not pursue B, for two reasons:
 4. The inner cross-validation for λ reuses the outer-fold PCA and covariate
    residualisation. This affects the choice of λ only.
 
+## Conclusion
+
+Target-side PCA-50 K562 GWPS profiles, fitted with ridge to MAGMA z, did not
+change locus rankings relative to covariates. On the decisive group the test
+could not detect even the raw-MAGMA signal (positive-control CI includes 0),
+so the result is inconclusive for the broader question of whether knockdown
+profiles help prioritise GWAS genes.
+
 ## Limitations
 
-- **Power:** 39 erythroid/megakaryocyte units can detect only large effects.
-  The CIs above do not exclude small gains.
+- **Power:** 39 erythroid/megakaryocyte units can detect only large effects;
+  the positive control (raw MAGMA z) is not significant there either. The
+  CIs above do not exclude small gains.
 - **One cell type:** K562 is erythroleukaemic. Other cell types might carry
   signal that K562 lacks.
 - **MAGMA as released:** we used the Perturbscape MAGMA gene analysis
@@ -180,7 +209,8 @@ We do not pursue B, for two reasons:
   trait-relevant programs better than PCA with a ridge.
 
 Any of these would reopen the question of predicted arms. They would need a
-new pre-registration.
+new protocol committed before scoring, with a power check such as the
+positive control above.
 
 ## Reproducibility
 
@@ -192,7 +222,7 @@ python -m sc_fm_bench.genetics.gonogo --config configs/phase2/week2.yaml
 | Item | Value |
 |---|---|
 | Configs | `configs/phase2/checkpoint0.yaml`, `configs/phase2/week2.yaml` |
-| Code | `src/sc_fm_bench/genetics/` at commit 836f570 |
+| Code | `src/sc_fm_bench/genetics/` at commit 836f570 (decision); 70c53cc (rerun with the post hoc block, identical primary values) |
 | Outputs | `data/phase2/week2/results.json`, `data/phase2/week2/scores.parquet` |
 | Input data | URLs, licences and checksums in `src/sc_fm_bench/genetics/registry.py`; the fine-mapping release states no licence and is not redistributed |
-| Compute, week-2 run | 154.8 s CPU, 154.7 s wall, peak RSS 2,865 MiB (about 3.0 GB), CPU only |
+| Compute, week-2 run | 154.8 s CPU, 154.7 s wall, peak RSS 2,865 MiB (about 3.0 GB), CPU only; rerun at 70c53cc 156.0 s CPU, 154.5 s wall, 2,868 MiB |
